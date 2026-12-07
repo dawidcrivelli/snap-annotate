@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Snap &amp; Annotate</title>
+  <link rel="icon" href="icon32.png" />
+  <link rel="stylesheet" href="editor.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">
+      <div class="brand-logo">✎</div>
+      <h1>Snap &amp; Annotate</h1>
+    </div>
+    <div class="header-actions">
+      <label class="delay-pick" title="Delay before a screen/window capture">⏱
+        <select data-bind="delay">
+          <option value="0">No delay</option>
+          <option value="1">1 s</option>
+          <option value="3">3 s</option>
+          <option value="5">5 s</option>
+          <option value="10">10 s</option>
+        </select>
+      </label>
+      <button id="btnScreen" type="button" title="Capture any window or screen">🖥 Screen / window</button>
+      <button id="btnAdd" type="button">+ Add images</button>
+      <button id="btnNew" type="button" class="btn-danger" data-need="items" title="Remove all images (undoable)">New</button>
+      <button id="btnUndo" type="button" title="Undo (Ctrl/⌘+Z)">↶</button>
+      <button id="btnRedo" type="button" title="Redo (Ctrl/⌘+Shift+Z)">↷</button>
+      <button id="btnCopy" type="button" data-need="items" title="Ctrl/⌘+C">Copy</button>
+      <button id="btnDownload" type="button" class="btn-primary" data-need="items" title="Ctrl/⌘+S">Download</button>
+    </div>
+  </header>
+
+  <!-- Controls use data-bind (input ↔ setting), data-set (button sets key=value), data-show (visibility rule) -->
+  <div class="app-shell">
+    <aside class="sidebar">
+      <section class="panel-card">
+        <div class="panel-title">1. Layout</div>
+        <div class="mode-grid">
+          <button type="button" data-set="mode=auto">✨ Auto</button>
+          <button type="button" data-set="mode=vertical">⬇️ Vertical 1×N</button>
+          <button type="button" data-set="mode=horizontal">➡️ Horizontal N×1</button>
+          <button type="button" data-set="mode=grid">⊞ Grid</button>
+        </div>
+        <div class="auto-banner" data-show="auto">
+          <span>Auto picked:</span>
+          <strong id="autoResolved"></strong>
+        </div>
+        <div class="auto-banner" data-show="suggest">
+          <span id="suggestText"></span>
+          <button type="button" id="btnSuggest">Use grid</button>
+        </div>
+        <div class="control-stack" data-show="grid">
+          <div class="control-row">
+            <label for="gridCols">Columns</label>
+            <input type="number" id="gridCols" data-bind="gridCols" min="1" max="12" />
+          </div>
+          <div class="preset-row">
+            <button type="button" data-set="gridCols=2">2 cols</button>
+            <button type="button" data-set="gridCols=3">3 cols</button>
+            <button type="button" data-set="gridCols=4">4 cols</button>
+            <button type="button" data-set="gridCols=5">5 cols</button>
+          </div>
+          <div class="control-row">
+            <label for="gridFit">Tile fit</label>
+            <select id="gridFit" data-bind="gridFit">
+              <option value="contain">No cropping (contain)</option>
+              <option value="cover">Fill tiles (cover)</option>
+            </select>
+          </div>
+        </div>
+        <div class="control-row">
+          <label for="match">Match size to</label>
+          <select id="match" data-bind="match">
+            <option value="max">Largest image</option>
+            <option value="min">Smallest image</option>
+          </select>
+        </div>
+      </section>
+
+      <section class="panel-card">
+        <div class="panel-title">2. Export format</div>
+        <div class="control-row">
+          <label for="format">File format</label>
+          <select id="format" data-bind="format">
+            <option value="png">PNG (lossless)</option>
+            <option value="png8">PNG-8 (palette, small)</option>
+            <option value="jpeg">JPEG (small)</option>
+            <option value="webp">WebP (modern)</option>
+          </select>
+        </div>
+        <div class="control-stack" data-show="quality">
+          <div class="control-row">
+            <label for="quality">Quality</label>
+            <strong data-out="quality"></strong>
+          </div>
+          <input type="range" id="quality" data-bind="quality" min="40" max="100" step="2" />
+        </div>
+        <div class="control-stack" data-show="palette">
+          <div class="control-row">
+            <label for="colors">Max colors</label>
+            <select id="colors" data-bind="colors">
+              <option value="256">256 (8-bit)</option>
+              <option value="128">128</option>
+              <option value="64">64</option>
+              <option value="32">32</option>
+              <option value="16">16 (4-bit)</option>
+              <option value="4">4 (2-bit)</option>
+              <option value="2">2 (1-bit)</option>
+            </select>
+          </div>
+          <div class="control-row">
+            <label for="dither" title="Smoother gradients, larger file">Dithering</label>
+            <input type="checkbox" id="dither" data-bind="dither" />
+          </div>
+          <p class="hint">Lossless when the image has few enough colors (most screenshots). Transparency is on/off only.</p>
+        </div>
+        <p class="hint" data-show="noAlpha">JPEG has no transparency: background becomes white.</p>
+      </section>
+
+      <section class="panel-card">
+        <div class="panel-title">3. Output size</div>
+        <div class="control-row">
+          <label for="resizeMode">Limit</label>
+          <select id="resizeMode" data-bind="resizeMode">
+            <option value="maxLong">Max long side</option>
+            <option value="maxWidth">Max width</option>
+            <option value="maxHeight">Max height</option>
+            <option value="scale">Scale (%)</option>
+          </select>
+        </div>
+        <div class="control-stack" data-show="px">
+          <div class="control-row">
+            <label for="maxPx">Pixel limit</label>
+            <input type="number" id="maxPx" data-bind="maxPx" min="200" max="16000" step="50" />
+          </div>
+          <div class="preset-row">
+            <button type="button" data-set="maxPx=1600">1600</button>
+            <button type="button" data-set="maxPx=2048">2048</button>
+            <button type="button" data-set="maxPx=2500">2500</button>
+            <button type="button" data-set="maxPx=3200">3200</button>
+            <button type="button" data-set="maxPx=4096">4096</button>
+          </div>
+        </div>
+        <div class="control-stack" data-show="scale">
+          <div class="control-row">
+            <label for="scale">Output scale</label>
+            <strong data-out="scale"></strong>
+          </div>
+          <input type="range" id="scale" data-bind="scale" min="10" max="100" step="5" />
+        </div>
+      </section>
+
+      <section class="panel-card">
+        <div class="panel-title">4. Spacing &amp; background</div>
+        <div class="control-row">
+          <label for="gap">Gap (px)</label>
+          <input type="number" id="gap" data-bind="gap" min="0" max="200" />
+        </div>
+        <div class="preset-row">
+          <button type="button" data-set="gap=0">0 px</button>
+          <button type="button" data-set="gap=4">4 px</button>
+          <button type="button" data-set="gap=8">8 px</button>
+          <button type="button" data-set="gap=16">16 px</button>
+        </div>
+        <div class="control-row">
+          <label for="pad">Outer margin (px)</label>
+          <input type="number" id="pad" data-bind="pad" min="0" max="200" />
+        </div>
+        <div class="control-row">
+          <label>Background</label>
+          <div class="swatch-group">
+            <button type="button" class="swatch" data-set="bg=#ffffff" style="background-color: #ffffff;" title="White"></button>
+            <button type="button" class="swatch" data-set="bg=#0f172a" style="background-color: #0f172a;" title="Slate"></button>
+            <button type="button" class="swatch" data-set="bg=#000000" style="background-color: #000000;" title="Black"></button>
+            <button type="button" class="swatch checker" data-set="bg=transparent" title="Transparent (PNG/WebP)"></button>
+            <input type="color" class="color-input" data-bind="bg" title="Custom color" />
+          </div>
+        </div>
+      </section>
+    </aside>
+
+    <main class="workspace">
+      <input type="file" id="fileInput" accept="image/*" multiple class="hidden" />
+
+      <div class="auto-banner" data-show="screenPrompt">
+        <span>Pick the window or screen to capture (delay: <span id="promptDelay"></span>).</span>
+        <button type="button" class="btn-primary" id="btnScreenPrompt">Choose…</button>
+      </div>
+
+      <div class="toolbar">
+        <div class="tool-group">
+          <button type="button" data-tool="select" title="Select / move; click a selected text to edit (V)">↖ Select</button>
+          <button type="button" data-tool="crop" title="Crop the image under the drag (C)">✂ Crop</button>
+          <button type="button" data-tool="text" title="Text with background (T)">T Text</button>
+          <button type="button" data-tool="rect" title="Rectangle (R)">▭ Box</button>
+          <button type="button" data-tool="arrow" title="Arrow (A)">↗ Arrow</button>
+          <button type="button" data-tool="highlight" title="Highlighter, straight horizontal/vertical (H)">▬ Highlight</button>
+          <button type="button" data-tool="step" title="Numbered step (N)">① Step</button>
+        </div>
+        <div class="tool-group" id="inkSwatches">
+          <input type="color" id="inkPicker" class="color-input" title="Custom color" />
+        </div>
+        <div class="tool-group" id="bgSwatches" data-show="textBg">
+          <span class="tool-label">Text bg</span>
+          <input type="color" id="bgPicker" class="color-input" title="Custom text background" />
+        </div>
+        <div class="tool-group">
+          <button type="button" data-size="S" title="Small">S</button>
+          <button type="button" data-size="M" title="Medium">M</button>
+          <button type="button" data-size="L" title="Large">L</button>
+        </div>
+        <div class="tool-group">
+          <button type="button" data-set="zoom=fit" title="Fit to view">Fit</button>
+          <button type="button" data-set="zoom=actual" title="1 output pixel = 1 screen pixel">100%</button>
+          <button type="button" id="btnDelete" class="btn-danger" data-show="selection" title="Delete (Del)">✕ Delete</button>
+        </div>
+      </div>
+
+      <div class="thumbs-strip" id="thumbsBar" data-show="items"></div>
+
+      <div class="preview-card">
+        <div class="preview-header">
+          <div class="dims-summary" id="dimsInfo"></div>
+          <div class="size-summary" id="sizeInfo"></div>
+        </div>
+        <div class="canvas-stage" id="stage">
+          <div class="empty-placeholder" id="emptyState" data-show="empty">
+            <p><strong>Capture</strong> with the toolbar button (<kbd>⌥⇧V</kbd> visible, <kbd>⌥⇧R</kbd> region) or 🖥 above,<br />
+              <strong>paste</strong> (<kbd>⌘V</kbd>), <strong>drop</strong> files anywhere, or click here to browse.</p>
+            <p>Tools: <kbd>V</kbd> select <kbd>C</kbd> crop <kbd>T</kbd> text <kbd>R</kbd> box <kbd>A</kbd> arrow <kbd>H</kbd> highlight <kbd>N</kbd> step
+              • <kbd>Del</kbd> delete • <kbd>⌘Z</kbd> undo • <kbd>⌘C</kbd> copy • <kbd>⌘S</kbd> save</p>
+          </div>
+          <canvas id="previewCanvas" data-show="items"></canvas>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <textarea id="textEditor" class="hidden" spellcheck="false" rows="1"></textarea>
+  <div class="toast" id="toast"></div>
+
+  <script src="png8.js"></script>
+  <script src="editor.js"></script>
+</body>
+</html>

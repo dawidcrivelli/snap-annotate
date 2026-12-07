@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "Snap & Annotate",
+  "version": "1.0.0",
+  "description": "Capture a tab, region or any window (with delay), stack several images, annotate with text, boxes, arrows, highlights and numbered steps.",
+  "minimum_chrome_version": "116",
+  "permissions": ["activeTab", "scripting"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js" },
+  "action": {
+    "default_popup": "popup.html",
+    "default_icon": { "16": "icon16.png", "32": "icon32.png", "48": "icon48.png", "128": "icon128.png" }
+  },
+  "icons": { "16": "icon16.png", "32": "icon32.png", "48": "icon48.png", "128": "icon128.png" },
+  "commands": {
+    "capture-visible": { "suggested_key": { "default": "Alt+Shift+V" }, "description": "Capture visible tab" },
+    "capture-region": { "suggested_key": { "default": "Alt+Shift+R" }, "description": "Capture a region" }
+  }
+}

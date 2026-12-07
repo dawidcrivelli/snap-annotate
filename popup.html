@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Snap &amp; Annotate</title>
+  <style>
+    body {
+      width: 250px;
+      margin: 0;
+      padding: 12px;
+      background: #0f172a;
+      color: #f1f5f9;
+      font: 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    h1 { font-size: 14px; margin: 0 0 10px; }
+    button {
+      font: inherit;
+      font-weight: 600;
+      color: inherit;
+      background: #273549;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 7px 10px;
+      cursor: pointer;
+    }
+    button:hover { border-color: #38bdf8; }
+    button.active { background: rgba(56, 189, 248, 0.14); border-color: #38bdf8; color: #38bdf8; }
+    .delays { display: flex; align-items: center; gap: 4px; margin-bottom: 10px; color: #94a3b8; }
+    .delays button { padding: 4px 8px; font-size: 12px; }
+    .actions { display: flex; flex-direction: column; gap: 6px; }
+    .actions button { display: flex; justify-content: space-between; align-items: center; text-align: left; }
+    kbd { color: #94a3b8; font: 11px ui-monospace, monospace; }
+  </style>
+</head>
+<body>
+  <h1>Snap &amp; Annotate</h1>
+  <div class="delays" id="delays"><span>Delay</span></div>
+  <div class="actions">
+    <button type="button" data-mode="visible"><span>▭ Visible tab</span><kbd data-command="capture-visible"></kbd></button>
+    <button type="button" data-mode="region"><span>⬚ Select region</span><kbd data-command="capture-region"></kbd></button>
+    <button type="button" data-mode="screen"><span>🖥 Screen / window…</span></button>
+    <button type="button" data-mode="editor"><span>✎ Open editor</span></button>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

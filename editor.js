@@ -1,0 +1,930 @@
+'use strict';
+/* Snap & Annotate editor: stack images (linear; grid on request), annotate each image, export.
+   Annotations live in their image's source pixels, so they follow it through reorder, rotate, crop and resize. */
+
+const EXT = !!globalThis.chrome?.runtime?.id;   // also works as a plain page (paste/drop only)
+const STORE_KEY = 'snap-annotate-settings';
+const TITLE = document.title;
+const ENCODE_DEBOUNCE_MS = 250;
+const MAX_SIDE = 16384;       // browser canvas limits
+const MAX_AREA = 64e6;
+const THUMB = { w: 118, h: 84 };
+const TOAST_MS = 2400;
+const UNDO_LIMIT = 100;
+const HIT_PX = 6;             // pointer tolerance (output px)
+const MIN_DRAG_PX = 4;        // shorter drags count as clicks
+const LONG_ASPECT = 2.5;      // linear stacks longer than this (long:short) get a grid suggestion
+const GRID_MIN_ITEMS = 3;
+const GRAB_TIMEOUT_MS = 1500;
+const ARROW_HEAD_ANGLE = 0.45;   // radians off the shaft
+const ARROW_HEAD_RATIO = 4;      // head length / stroke width
+const LINE_HEIGHT = 1.25;
+const TEXT_PAD = 0.35;           // text box padding / font size
+const ACCENT = '#38bdf8';
+const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+const PALETTE = ['#ef4444', '#f97316', '#fde047', '#22c55e', '#3b82f6', '#a855f7', '#111827', '#ffffff'];
+const NO_BG = 'none';
+const SIZES = {   // output px
+  S: { stroke: 3, font: 16, step: 12, marker: 14 },
+  M: { stroke: 5, font: 22, step: 16, marker: 22 },
+  L: { stroke: 8, font: 32, step: 22, marker: 32 },
+};
+const TOOL = { SELECT: 'select', CROP: 'crop', TEXT: 'text', RECT: 'rect', ARROW: 'arrow', HIGHLIGHT: 'highlight', STEP: 'step' };
+const TOOL_KEYS = { v: TOOL.SELECT, c: TOOL.CROP, t: TOOL.TEXT, r: TOOL.RECT, a: TOOL.ARROW, h: TOOL.HIGHLIGHT, n: TOOL.STEP };
+const PROP = { COLOR: 'color', BG: 'bg', SIZE: 'size' };
+const ALL_PROPS = Object.values(PROP);
+const OVERLAY = { ON: 'on', OFF: 'off' };
+const TEXT_END = { SAVE: 'save', CANCEL: 'cancel' };
+const MOVE = 'move';
+const FORMATS = {
+  png: { mime: 'image/png', ext: 'png', alpha: true },
+  png8: { mime: 'image/png', ext: 'png', alpha: true, palette: true },
+  jpeg: { mime: 'image/jpeg', ext: 'jpg', lossy: true },
+  webp: { mime: 'image/webp', ext: 'webp', lossy: true, alpha: true },
+};
+const DEFAULTS = {
+  mode: 'auto', gridCols: 2, gridFit: 'contain', match: 'max',
+  format: 'png', quality: 90, colors: 256, dither: true,
+  resizeMode: 'maxLong', maxPx: 2500, scale: 100,
+  gap: 0, pad: 0, bg: '#ffffff',
+  tool: TOOL.ARROW, size: 'M', ink: '#ef4444', marker: '#fde047', textBg: '#ffffff', zoom: 'fit', delay: 0,
+};
+
+const loadSettings = () => { try { return JSON.parse(localStorage.getItem(STORE_KEY)) ?? {}; } catch { return {}; } };
+const S = { ...DEFAULTS, ...loadSettings() };
+if (!FORMATS[S.format]) S.format = DEFAULTS.format;
+
+let items = [];          // { name, img, url, rotation, crop: {x,y,w,h} source px | null, anns: [] }
+let cells = [];          // per item on canvas: { it, k (source→output scale), m, inv, box }
+let selected = null;     // { it, a }
+let drag = null;         // { kind: MOVE | tool, c, start, cur, ... }
+let editing = null;      // text being edited: { c, a, isNew }
+let suggestion = null;   // { cols, rows, aspect } when a grid would fit better
+let screenPrompt = false;
+let dragIndex = null;    // thumbnail being reordered
+const undoStack = [], redoStack = [];
+
+const $ = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+const canvas = $('previewCanvas'), base = document.createElement('canvas'), textEditor = $('textEditor');
+const fmt = () => FORMATS[S.format];
+const parse = v => v !== '' && isFinite(v) ? Number(v) : v;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const save = () => { try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch {} };
+
+let toastTimer;
+function toast(msg) {
+  $('toast').textContent = msg;
+  $('toast').classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $('toast').classList.remove('show'), TOAST_MS);
+}
+
+// ================= GEOMETRY & LAYOUT =================
+const fullRect = it => ({ x: 0, y: 0, w: it.img.naturalWidth, h: it.img.naturalHeight });
+const srcRect = it => it.crop ?? fullRect(it);
+const dims = it => { const r = srcRect(it); return it.rotation % 180 ? { w: r.h, h: r.w } : { w: r.w, h: r.h }; };
+
+// Auto is always linear: mostly portraits → side by side, otherwise stacked
+function effectiveMode() {
+  if (S.mode !== 'auto') return S.mode;
+  const portraits = items.filter(it => { const d = dims(it); return d.h > d.w; }).length;
+  return portraits > items.length - portraits ? 'horizontal' : 'vertical';
+}
+
+// Cells in source pixels: grid uses uniform tiles, stacks normalize the shared side
+function layout(mode = effectiveMode(), gridCols = S.gridCols) {
+  const { gap, pad } = S;
+  const pick = S.match === 'min' ? Math.min : Math.max;
+  const ds = items.map(it => ({ it, ...dims(it) }));
+  const out = [];
+  if (mode === 'grid') {
+    const cols = Math.min(gridCols, ds.length), rows = Math.ceil(ds.length / cols);
+    const cw = pick(...ds.map(d => d.w)), ch = pick(...ds.map(d => d.h));
+    ds.forEach((d, i) => out.push({ ...d, x: pad + (i % cols) * (cw + gap), y: pad + Math.floor(i / cols) * (ch + gap), cw, ch }));
+    return { cells: out, W: 2 * pad + cols * cw + (cols - 1) * gap, H: 2 * pad + rows * ch + (rows - 1) * gap };
+  }
+  const vert = mode === 'vertical';
+  const side = pick(...ds.map(d => vert ? d.w : d.h));
+  let pos = pad;
+  for (const d of ds) {
+    const s = side / (vert ? d.w : d.h), cw = d.w * s, ch = d.h * s;
+    out.push({ ...d, x: vert ? pad : pos, y: vert ? pos : pad, cw, ch });
+    pos += (vert ? ch : cw) + gap;
+  }
+  pos += pad - gap;
+  return { cells: out, W: vert ? side + 2 * pad : pos, H: vert ? pos : side + 2 * pad };
+}
+
+// Grid is only suggested (never applied) when a linear stack gets long
+function gridSuggestion() {
+  const mode = effectiveMode();
+  if (mode === 'grid' || items.length < GRID_MIN_ITEMS) return null;
+  const aspect = ({ W, H }) => Math.max(W, H) / Math.min(W, H);
+  const current = aspect(layout(mode));
+  if (current <= LONG_ASPECT) return null;
+  let best = null;
+  for (let cols = 2; cols < items.length; cols++) {
+    const rows = Math.ceil(items.length / cols);
+    const score = aspect(layout('grid', cols)) * cols * rows / items.length;   // penalize empty cells
+    if (!best || score < best.score) best = { cols, rows, score };
+  }
+  return best && best.score < current ? { ...best, aspect: current } : null;
+}
+
+function scaleFactor(W, H) {
+  const limited = { maxLong: Math.max(W, H), maxWidth: W, maxHeight: H }[S.resizeMode];
+  const f = S.resizeMode === 'scale' ? S.scale / 100 : Math.min(1, S.maxPx / limited);
+  const safe = Math.min(f, MAX_SIDE / Math.max(W, H), Math.sqrt(MAX_AREA / (W * H)));
+  return { f: safe, capped: safe < f };
+}
+
+// Source px of an image → canvas px (fit, rotation and crop in one matrix)
+function cellOf(c, f) {
+  const fit = S.gridFit === 'cover' ? Math.max : Math.min;
+  const k = fit(c.cw / c.w, c.ch / c.h) * f, r = srcRect(c.it);
+  const m = new DOMMatrix()
+    .translate((c.x + c.cw / 2) * f, (c.y + c.ch / 2) * f)
+    .rotate(c.it.rotation)
+    .scale(k)
+    .translate(-(r.x + r.w / 2), -(r.y + r.h / 2));
+  return { it: c.it, k, m, inv: m.inverse(), box: [c.x * f, c.y * f, c.cw * f, c.ch * f] };
+}
+
+const cellOfItem = it => cells.find(c => c.it === it);
+const toSource = (c, p) => { const q = c.inv.transformPoint(new DOMPoint(p.x, p.y)); return { x: q.x, y: q.y }; };
+const toCanvasPt = (c, p) => { const q = c.m.transformPoint(new DOMPoint(p.x, p.y)); return { x: q.x, y: q.y }; };
+const toCanvas = e => {
+  const r = canvas.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * canvas.width / r.width, y: (e.clientY - r.top) * canvas.height / r.height };
+};
+
+// Cell containing p, else the nearest one
+function cellAt(p) {
+  let best = null, bestD = Infinity;
+  for (const c of cells) {
+    const [x, y, w, h] = c.box;
+    const d = Math.hypot(Math.max(x - p.x, 0, p.x - x - w), Math.max(y - p.y, 0, p.y - y - h));
+    if (d < bestD) { bestD = d; best = c; }
+  }
+  return best;
+}
+
+// ================= ANNOTATIONS =================
+const contrast = hex => {
+  const n = parseInt(hex.slice(1), 16);
+  return (n >> 16) * 0.299 + (n >> 8 & 255) * 0.587 + (n & 255) * 0.114 > 160 ? '#111827' : '#ffffff';
+};
+const line = (ctx, a) => { ctx.beginPath(); ctx.moveTo(a.x1, a.y1); ctx.lineTo(a.x2, a.y2); ctx.stroke(); };
+
+// Drawn in the owner image's source px (ctx already transformed)
+const DRAW = {
+  rect(ctx, a) {
+    ctx.strokeStyle = a.color;
+    ctx.lineWidth = a.width;
+    ctx.lineJoin = 'round';
+    ctx.strokeRect(Math.min(a.x1, a.x2), Math.min(a.y1, a.y2), Math.abs(a.x2 - a.x1), Math.abs(a.y2 - a.y1));
+  },
+  arrow(ctx, a) {
+    const ang = Math.atan2(a.y2 - a.y1, a.x2 - a.x1), head = a.width * ARROW_HEAD_RATIO;
+    ctx.strokeStyle = ctx.fillStyle = a.color;
+    ctx.lineWidth = a.width;
+    ctx.lineCap = 'round';
+    // Shaft stops inside the head so the tip stays sharp
+    line(ctx, { ...a, x2: a.x2 - Math.cos(ang) * head * 0.6, y2: a.y2 - Math.sin(ang) * head * 0.6 });
+    ctx.beginPath();
+    ctx.moveTo(a.x2, a.y2);
+    for (const s of [-1, 1]) ctx.lineTo(a.x2 - head * Math.cos(ang + s * ARROW_HEAD_ANGLE), a.y2 - head * Math.sin(ang + s * ARROW_HEAD_ANGLE));
+    ctx.closePath();
+    ctx.fill();
+  },
+  highlight(ctx, a) {
+    ctx.globalCompositeOperation = 'multiply';   // marker look: dark text stays readable
+    ctx.strokeStyle = a.color;
+    ctx.lineWidth = a.width;
+    ctx.lineCap = 'butt';
+    line(ctx, a);
+  },
+  step(ctx, a) {
+    ctx.fillStyle = a.color;
+    ctx.beginPath();
+    ctx.arc(a.x, a.y, a.r, 0, 2 * Math.PI);
+    ctx.fill();
+    ctx.fillStyle = contrast(a.color);
+    ctx.font = `700 ${a.r * 1.15}px ${FONT}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(a.n), a.x, a.y + a.r * 0.06);
+  },
+  text(ctx, a) {
+    ctx.font = `600 ${a.size}px ${FONT}`;
+    const lines = a.text.split('\n'), lh = a.size * LINE_HEIGHT, pad = a.size * TEXT_PAD;
+    a.w = Math.max(...lines.map(l => ctx.measureText(l).width)) + 2 * pad;   // cached box for hit-testing
+    a.h = lines.length * lh + 2 * pad;
+    if (a.bg !== NO_BG) {
+      ctx.fillStyle = a.bg;
+      ctx.beginPath();
+      ctx.roundRect(a.x, a.y, a.w, a.h, a.size * 0.25);
+      ctx.fill();
+    }
+    ctx.fillStyle = a.color;
+    ctx.textBaseline = 'middle';
+    lines.forEach((l, i) => ctx.fillText(l, a.x + pad, a.y + pad + (i + 0.5) * lh));
+  },
+};
+
+function bbox(a) {
+  if (a.type === TOOL.TEXT) return { x: a.x, y: a.y, w: a.w ?? 0, h: a.h ?? 0 };
+  if (a.type === TOOL.STEP) return { x: a.x - a.r, y: a.y - a.r, w: 2 * a.r, h: 2 * a.r };
+  const p = a.width / 2 + (a.type === TOOL.ARROW ? a.width * 2 : 0);
+  return { x: Math.min(a.x1, a.x2) - p, y: Math.min(a.y1, a.y2) - p, w: Math.abs(a.x2 - a.x1) + 2 * p, h: Math.abs(a.y2 - a.y1) + 2 * p };
+}
+
+const inBox = (q, b, m) => q.x >= b.x - m && q.x <= b.x + b.w + m && q.y >= b.y - m && q.y <= b.y + b.h + m;
+const segDist = (p, a) => {
+  const dx = a.x2 - a.x1, dy = a.y2 - a.y1;
+  const t = Math.max(0, Math.min(1, ((p.x - a.x1) * dx + (p.y - a.y1) * dy) / (dx * dx + dy * dy || 1)));
+  return Math.hypot(p.x - a.x1 - t * dx, p.y - a.y1 - t * dy);
+};
+
+// Lines hit near the stroke, boxes near their border (so things inside stay clickable), the rest inside
+function hits(a, q, tol) {
+  if (a.type === TOOL.ARROW || a.type === TOOL.HIGHLIGHT) return segDist(q, a) <= tol + a.width / 2;
+  const b = bbox(a);
+  return inBox(q, b, tol) && !(a.type === TOOL.RECT && inBox(q, b, -(tol + a.width)));
+}
+
+// Topmost annotation under canvas point p
+function hitTest(p) {
+  for (const c of [...cells].reverse()) {
+    const q = toSource(c, p), tol = HIT_PX / c.k;
+    const a = [...c.it.anns].reverse().find(x => hits(x, q, tol));
+    if (a) return { it: c.it, a };
+  }
+  return null;
+}
+
+function moveAnn(a, dx, dy) {
+  if ('x1' in a) { a.x1 += dx; a.x2 += dx; a.y1 += dy; a.y2 += dy; } else { a.x += dx; a.y += dy; }
+}
+
+// Apply current toolbar style to an annotation; sizes are output px converted by k (source→output scale)
+function applyStyle(a, k, props = ALL_PROPS) {
+  const sz = SIZES[S.size], marker = a.type === TOOL.HIGHLIGHT;
+  if (props.includes(PROP.COLOR)) a.color = marker ? S.marker : S.ink;
+  if (props.includes(PROP.BG) && a.type === TOOL.TEXT) a.bg = S.textBg;
+  if (props.includes(PROP.SIZE)) {
+    if (a.type === TOOL.TEXT) a.size = sz.font / k;
+    else if (a.type === TOOL.STEP) a.r = sz.step / k;
+    else a.width = (marker ? sz.marker : sz.stroke) / k;
+  }
+  return a;
+}
+
+const nextStep = () => 1 + Math.max(0, ...items.flatMap(it => it.anns).filter(a => a.type === TOOL.STEP).map(a => a.n));
+const straighten = (a, b) => Math.abs(b.x - a.x) >= Math.abs(b.y - a.y) ? { x: b.x, y: a.y } : { x: a.x, y: b.y };
+
+// ================= UNDO =================
+const snapshot = () => items.map(it => ({ ...it, anns: structuredClone(it.anns) }));
+function pushUndo() {
+  undoStack.push(snapshot());
+  if (undoStack.length > UNDO_LIMIT) undoStack.shift();
+  redoStack.length = 0;
+}
+function stepHistory(from, to) {
+  commitText(TEXT_END.CANCEL);
+  if (!from.length) return;
+  to.push(snapshot());
+  items = from.pop();
+  selected = null;
+  refresh();
+}
+const undo = () => stepHistory(undoStack, redoStack);
+const redo = () => stepHistory(redoStack, undoStack);
+
+// ================= RENDERING =================
+const SHOW = {
+  auto: () => S.mode === 'auto',
+  suggest: () => !!suggestion,
+  grid: () => effectiveMode() === 'grid',
+  px: () => S.resizeMode !== 'scale',
+  scale: () => S.resizeMode === 'scale',
+  quality: () => fmt().lossy,
+  palette: () => fmt().palette,
+  noAlpha: () => S.bg === 'transparent' && !fmt().alpha,
+  textBg: () => (selected?.a.type ?? S.tool) === TOOL.TEXT,
+  selection: () => !!selected,
+  items: () => items.length > 0,
+  empty: () => !items.length,
+  screenPrompt: () => screenPrompt,
+};
+
+const colorKey = () => (selected?.a.type ?? S.tool) === TOOL.HIGHLIGHT ? 'marker' : 'ink';
+
+// Reflect settings into all controls (skip the focused input so typing isn't overwritten)
+function syncUI() {
+  $$('[data-bind]').forEach(c => {
+    const v = S[c.dataset.bind];
+    if (c.type === 'checkbox') c.checked = v;
+    else if (c !== document.activeElement && !(c.type === 'color' && !String(v).startsWith('#'))) c.value = v;
+  });
+  $$('[data-set]').forEach(b => {
+    const [k, v] = b.dataset.set.split('=');
+    b.classList.toggle('active', String(S[k]) === v);
+  });
+  $$('[data-show]').forEach(n => n.classList.toggle('hidden', !SHOW[n.dataset.show]()));
+  $$('[data-out]').forEach(o => o.textContent = `${S[o.dataset.out]}%`);
+  $$('[data-tool]').forEach(b => b.classList.toggle('active', b.dataset.tool === S.tool));
+  $$('[data-size]').forEach(b => b.classList.toggle('active', b.dataset.size === S.size));
+  $$('[data-color]').forEach(b => b.classList.toggle('active', b.dataset.color === S[colorKey()]));
+  $$('[data-textbg]').forEach(b => b.classList.toggle('active', b.dataset.textbg === S.textBg));
+  $$('[data-need=items]').forEach(b => b.disabled = !items.length);
+  $('inkPicker').value = S[colorKey()];
+  if (S.textBg !== NO_BG) $('bgPicker').value = S.textBg;
+  $('btnUndo').disabled = !undoStack.length;
+  $('btnRedo').disabled = !redoStack.length;
+  $('autoResolved').textContent = effectiveMode() === 'horizontal' ? 'Horizontal (N×1, portraits)' : 'Vertical (1×N)';
+  if (suggestion) $('suggestText').textContent = `Long strip (1:${suggestion.aspect.toFixed(1)}). A ${suggestion.cols}×${suggestion.rows} grid would fit better.`;
+  $('promptDelay').textContent = S.delay ? `${S.delay} s` : 'none';
+  $('stage').classList.toggle('actual', S.zoom === 'actual');
+  canvas.dataset.cursor = S.tool;   // not data-tool: that would make canvas clicks act as tool buttons
+}
+
+// Full render: layout + image layer; annotations are composed on top
+function render() {
+  suggestion = gridSuggestion();
+  syncUI();
+  cancelEncode();
+  if (!items.length) {
+    cells = [];
+    $('dimsInfo').textContent = 'No images';
+    $('sizeInfo').textContent = '';
+    return;
+  }
+  const { cells: laid, W, H } = layout(), { f, capped } = scaleFactor(W, H);
+  canvas.width = base.width = Math.max(1, Math.round(W * f));
+  canvas.height = base.height = Math.max(1, Math.round(H * f));
+  canvas.style.width = S.zoom === 'actual' ? `${canvas.width / devicePixelRatio}px` : '';
+  cells = laid.map(c => cellOf(c, f));
+
+  const ctx = base.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  const transparent = S.bg === 'transparent' && fmt().alpha;
+  canvas.classList.toggle('checker', transparent);
+  if (!transparent) {
+    ctx.fillStyle = S.bg === 'transparent' ? '#ffffff' : S.bg;
+    ctx.fillRect(0, 0, base.width, base.height);
+  }
+  for (const c of cells) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(...c.box);
+    ctx.clip();
+    drawImageAt(ctx, c.it, c.m);
+    ctx.restore();
+  }
+
+  $('dimsInfo').innerHTML = `Source: ${Math.round(W)} × ${Math.round(H)} px → Output: <strong>${canvas.width} × ${canvas.height} px</strong> (${Math.round(f * 100)}%)`
+    + (capped ? ' — capped at browser canvas limit' : '');
+  compose();
+  scheduleEncode();
+}
+
+// Image clipped to its crop, through matrix m (source px → target px)
+function drawImageAt(ctx, it, m) {
+  const r = srcRect(it);
+  ctx.save();
+  ctx.setTransform(m);
+  ctx.beginPath();
+  ctx.rect(r.x, r.y, r.w, r.h);
+  ctx.clip();
+  ctx.drawImage(it.img, 0, 0);
+  ctx.restore();
+}
+
+function drawAnns(ctx, it, m) {
+  for (const a of it.anns) {
+    if (a.editing) continue;
+    ctx.save();
+    ctx.setTransform(m);
+    DRAW[a.type](ctx, a);
+    ctx.restore();
+  }
+}
+
+// Image layer + annotations (+ selection and drag preview when editing)
+function compose(ctx = canvas.getContext('2d'), overlay = OVERLAY.ON) {
+  if (!items.length) return;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+  ctx.drawImage(base, 0, 0);
+  for (const c of cells) drawAnns(ctx, c.it, c.m);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  if (overlay === OVERLAY.OFF) return;
+  if (selected) outlineSelection(ctx);
+  if (drag && drag.kind !== MOVE) {
+    if (drag.kind === TOOL.CROP) cropPreview(ctx);
+    else {
+      ctx.save();
+      DRAW[drag.kind](ctx, applyStyle({ type: drag.kind, x1: drag.start.x, y1: drag.start.y, x2: drag.cur.x, y2: drag.cur.y }, 1));
+      ctx.restore();
+    }
+  }
+}
+
+function outlineSelection(ctx) {
+  const c = cellOfItem(selected.it);
+  if (!c) return;
+  const b = bbox(selected.a), p = toCanvasPt(c, b), q = toCanvasPt(c, { x: b.x + b.w, y: b.y + b.h });
+  const PAD = 4;
+  ctx.save();
+  ctx.setLineDash([5, 4]);
+  ctx.strokeStyle = ACCENT;
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(Math.min(p.x, q.x) - PAD, Math.min(p.y, q.y) - PAD, Math.abs(q.x - p.x) + 2 * PAD, Math.abs(q.y - p.y) + 2 * PAD);
+  ctx.restore();
+}
+
+function cropPreview(ctx) {
+  const { start: a, cur: b, c } = drag;
+  const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y), w = Math.abs(b.x - a.x), h = Math.abs(b.y - a.y);
+  ctx.save();
+  ctx.fillStyle = 'rgba(2, 6, 23, 0.55)';
+  ctx.beginPath();
+  ctx.rect(...c.box);
+  ctx.rect(x, y, w, h);
+  ctx.fill('evenodd');
+  ctx.setLineDash([6, 4]);
+  ctx.strokeStyle = ACCENT;
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(x, y, w, h);
+  ctx.restore();
+}
+
+function renderThumbs() {
+  const dpr = devicePixelRatio || 1;
+  $('thumbsBar').replaceChildren(...items.map((it, i) => {
+    const { w, h } = dims(it), s = Math.min(THUMB.w / w, THUMB.h / h), r = srcRect(it);
+    const card = document.createElement('div');
+    card.className = 'thumb-card';
+    card.draggable = true;
+    card.dataset.i = i;
+    card.title = it.name;
+    card.innerHTML = `
+      <div class="thumb-box"><span class="thumb-num">#${i + 1}</span><canvas></canvas></div>
+      <div class="thumb-dims">${w}×${h}${it.crop ? ' • cropped' : ''}</div>
+      <div class="thumb-btns">
+        <button type="button" data-act="left" title="Move earlier" ${i === 0 ? 'disabled' : ''}>◀</button>
+        <button type="button" data-act="right" title="Move later" ${i === items.length - 1 ? 'disabled' : ''}>▶</button>
+        <button type="button" data-act="rotate" title="Rotate 90°">↻</button>
+        <button type="button" data-act="uncrop" title="Undo crop" ${it.crop ? '' : 'disabled'}>⤢</button>
+        <button type="button" data-act="remove" class="btn-danger" title="Remove">✕</button>
+      </div>`;
+    const tc = card.querySelector('canvas');
+    tc.width = Math.max(1, Math.round(w * s * dpr));
+    tc.height = Math.max(1, Math.round(h * s * dpr));
+    tc.style.width = `${w * s}px`;
+    const m = new DOMMatrix().translate(tc.width / 2, tc.height / 2).rotate(it.rotation).scale(s * dpr).translate(-(r.x + r.w / 2), -(r.y + r.h / 2));
+    const ctx = tc.getContext('2d');
+    drawImageAt(ctx, it, m);
+    drawAnns(ctx, it, m);
+    return card;
+  }));
+}
+
+function refresh() { renderThumbs(); render(); }
+function update() { save(); render(); }
+// Annotation-only change: no relayout needed
+function changed() { cancelEncode(); compose(); renderThumbs(); syncUI(); scheduleEncode(); }
+
+// ================= ENCODING (debounced; cached for download/copy) =================
+let encodeTimer, encodeGen = 0, blobPromise = null;
+
+function cancelEncode() {
+  encodeGen++;
+  clearTimeout(encodeTimer);
+  blobPromise = null;
+}
+
+function scheduleEncode() {
+  const gen = encodeGen;
+  $('sizeInfo').textContent = 'Estimating…';
+  encodeTimer = setTimeout(() => getBlob().then(({ blob, note }) => {
+    if (gen !== encodeGen) return;
+    const kb = blob.size / 1024;
+    $('sizeInfo').textContent = `${kb >= 1024 ? `${(kb / 1024).toFixed(2)} MB` : `${Math.round(kb)} KB`}${note ? ` • ${note}` : ''}`;
+  }), ENCODE_DEBOUNCE_MS);
+}
+
+const toBlob = (c, mime, quality) => new Promise(res => c.toBlob(res, mime, quality));
+const getBlob = () => blobPromise ??= encode();
+
+// Final image without selection outlines
+function exportCanvas() {
+  const c = document.createElement('canvas');
+  c.width = canvas.width;
+  c.height = canvas.height;
+  compose(c.getContext('2d'), OVERLAY.OFF);
+  return c;
+}
+
+// PNG-8 runs in a Worker (png8.js); inline fallback when workers are unavailable (e.g. file://)
+function png8Job(job) {
+  return new Promise(resolve => {
+    const inline = () => resolve(encodeJob(job));
+    let worker;
+    try { worker = new Worker('png8.js'); } catch { return inline(); }
+    worker.onmessage = e => { worker.terminate(); resolve(e.data); };
+    worker.onerror = e => { e.preventDefault(); worker.terminate(); inline(); };
+    worker.postMessage(job);
+  });
+}
+
+async function encode() {
+  const c = exportCanvas();
+  if (!fmt().palette) return { blob: await toBlob(c, fmt().mime, S.quality / 100) };
+  $('sizeInfo').textContent = 'Reducing colors…';
+  const { width: w, height: h } = c;
+  const dither = S.dither ? DITHER.FLOYD_STEINBERG : DITHER.NONE;
+  const r = await png8Job({ px: c.getContext('2d').getImageData(0, 0, w, h).data, w, h, colors: S.colors, dither });
+  return { blob: r.blob, note: `${r.colors} colors, ${r.depth}-bit${r.lossless ? ', lossless' : ''}` };
+}
+
+async function download() {
+  if (!items.length) return;
+  commitText(TEXT_END.SAVE);
+  const { blob } = await getBlob();
+  const d = new Date(), p = n => String(n).padStart(2, '0');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `screenshot_${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.${fmt().ext}`;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  toast(`Saved ${a.download}`);
+}
+
+// Clipboard takes PNG only; a promise keeps the user gesture valid while encoding
+function copy() {
+  if (!items.length) return;
+  commitText(TEXT_END.SAVE);
+  if (!window.ClipboardItem || !navigator.clipboard?.write) return toast('This browser cannot copy images');
+  const png = fmt().mime === 'image/png' ? getBlob().then(r => r.blob) : toBlob(exportCanvas(), 'image/png');
+  navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
+    .then(() => toast('Copied to clipboard'), () => toast('Copy to clipboard failed'));
+}
+
+// ================= IMAGES =================
+// Crop given as fractions of the image (region capture) → source px
+function fracCrop(img, f) {
+  const W = img.naturalWidth, H = img.naturalHeight, x = Math.round(f.x * W), y = Math.round(f.y * H);
+  const w = Math.min(W - x, Math.round(f.w * W)), h = Math.min(H - y, Math.round(f.h * H));
+  return w >= W && h >= H ? null : { x, y, w, h };
+}
+
+async function addImages(entries) {   // [{ blob, name, crop? }]
+  if (!entries.length) return;
+  const loaded = await Promise.all(entries.map(({ blob, name, crop }) => new Promise(res => {
+    const url = URL.createObjectURL(blob), img = new Image();
+    img.onload = () => res({ name: name || 'image.png', img, url, rotation: 0, anns: [], crop: crop ? fracCrop(img, crop) : null });
+    img.onerror = () => { URL.revokeObjectURL(url); res(null); };
+    img.src = url;
+  })));
+  const ok = loaded.filter(Boolean), failed = entries.length - ok.length;
+  if (ok.length) {
+    pushUndo();
+    items.push(...ok);
+    refresh();
+  }
+  toast(`Added ${ok.length} image${ok.length === 1 ? '' : 's'}${failed ? ` (${failed} could not be read)` : ''}`);
+}
+
+const fileEntries = list => [...list].filter(f => f.type.startsWith('image/')).map(f => ({ blob: f, name: f.name }));
+
+// Captures queued by the service worker (tab / region)
+async function takeCaptures() {
+  const caps = await chrome.runtime.sendMessage({ type: 'take-captures' }).catch(() => null);
+  if (!caps?.length) return;
+  addImages(await Promise.all(caps.map(async c => ({ blob: await (await fetch(c.dataUrl)).blob(), name: c.name, crop: c.crop }))));
+}
+
+// Any window/screen via the share picker; the delay runs after picking so you can switch to the target
+async function captureScreen() {
+  screenPrompt = false;
+  syncUI();
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false, selfBrowserSurface: 'exclude' });
+  } catch {
+    return toast('Screen capture cancelled');
+  }
+  const [track] = stream.getVideoTracks(), video = document.createElement('video');
+  video.srcObject = stream;
+  video.muted = true;
+  try {
+    await video.play();
+    for (let s = S.delay; s > 0; s--) {
+      document.title = `${s}… ${TITLE}`;
+      if (EXT) chrome.action.setBadgeText({ text: String(s) });
+      await sleep(1000);
+    }
+    // grabFrame works in background tabs; fall back to the live <video> if no frame arrives
+    const timeout = sleep(GRAB_TIMEOUT_MS).then(() => { throw new Error('no frame'); });
+    const frame = await Promise.race([new ImageCapture(track).grabFrame(), timeout]).catch(() => video);
+    const c = document.createElement('canvas');
+    c.width = frame.videoWidth ?? frame.width;
+    c.height = frame.videoHeight ?? frame.height;
+    c.getContext('2d').drawImage(frame, 0, 0);
+    await addImages([{ blob: await toBlob(c, 'image/png'), name: `${track.label || 'screen'}.png` }]);
+  } finally {
+    stream.getTracks().forEach(t => t.stop());
+    document.title = TITLE;
+    if (EXT) {
+      chrome.action.setBadgeText({ text: '' });
+      chrome.tabs.getCurrent(t => { chrome.tabs.update(t.id, { active: true }); chrome.windows.update(t.windowId, { focused: true }); });
+    }
+  }
+}
+
+// ================= TEXT EDITING =================
+function openText(c, a, isNew) {
+  editing = { c, a, isNew };
+  selected = null;
+  a.editing = true;
+  compose();
+  const r = canvas.getBoundingClientRect(), css = r.width / canvas.width;
+  const p = toCanvasPt(c, a), fontPx = a.size * c.k * css;
+  Object.assign(textEditor.style, {
+    left: `${r.left + p.x * css}px`,
+    top: `${r.top + p.y * css}px`,
+    font: `600 ${fontPx}px ${FONT}`,
+    lineHeight: String(LINE_HEIGHT),
+    padding: `${fontPx * TEXT_PAD}px`,
+    color: a.color,
+    background: a.bg === NO_BG ? 'rgba(15, 23, 42, 0.35)' : a.bg,
+  });
+  textEditor.value = a.text;
+  textEditor.classList.remove('hidden');
+  requestAnimationFrame(() => { textEditor.focus(); textEditor.select(); });
+}
+
+function commitText(end) {
+  if (!editing) return;
+  const { c, a, isNew } = editing, text = textEditor.value.replace(/\s+$/, '');
+  editing = null;
+  a.editing = false;
+  textEditor.classList.add('hidden');
+  if (text && !isNew) selected = { it: c.it, a };   // a style click right after typing restyles it
+  if (end === TEXT_END.CANCEL || text === a.text) return compose();
+  pushUndo();
+  const anns = c.it.anns;
+  if (!text) anns.splice(anns.indexOf(a), 1);   // emptied text = delete
+  else {
+    a.text = text;
+    if (isNew) anns.push(a);
+    selected = { it: c.it, a };
+  }
+  changed();
+}
+
+textEditor.addEventListener('keydown', e => {
+  e.stopPropagation();
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); commitText(TEXT_END.SAVE); }
+  else if (e.key === 'Escape') commitText(TEXT_END.CANCEL);
+});
+textEditor.addEventListener('blur', () => commitText(TEXT_END.SAVE));
+
+// ================= CANVAS POINTER =================
+canvas.addEventListener('pointerdown', e => {
+  if (e.button !== 0 || !cells.length) return;
+  e.preventDefault();   // keep focus where it is (the text editor commits explicitly)
+  commitText(TEXT_END.SAVE);
+  if (document.activeElement !== document.body) document.activeElement?.blur();   // let tool shortcuts work
+  canvas.setPointerCapture(e.pointerId);
+  const p = toCanvas(e), c = cellAt(p), hit = hitTest(p);
+
+  if (S.tool === TOOL.SELECT) {
+    const reopen = hit && hit.a === selected?.a && hit.a.type === TOOL.TEXT;
+    selected = hit;
+    if (hit) {
+      S[hit.a.type === TOOL.HIGHLIGHT ? 'marker' : 'ink'] = hit.a.color;   // toolbar shows its style
+      if (hit.a.type === TOOL.TEXT) S.textBg = hit.a.bg;
+      const hc = cellOfItem(hit.it);
+      drag = { kind: MOVE, c: hc, start: p, last: toSource(hc, p), moved: false, reopen };
+    }
+  } else if (S.tool === TOOL.TEXT) {
+    if (hit?.a.type === TOOL.TEXT) openText(cellOfItem(hit.it), hit.a, false);
+    else {
+      const q = toSource(c, p), a = applyStyle({ type: TOOL.TEXT, x: q.x, y: q.y, text: '' }, c.k);
+      a.y -= a.size * (LINE_HEIGHT / 2 + TEXT_PAD);   // click marks the first line's middle
+      openText(c, a, true);
+    }
+  } else if (S.tool === TOOL.STEP) {
+    const q = toSource(c, p);
+    pushUndo();
+    c.it.anns.push(applyStyle({ type: TOOL.STEP, x: q.x, y: q.y, n: nextStep() }, c.k));
+    changed();
+  } else {
+    drag = { kind: S.tool, c, start: p, cur: p };
+  }
+  syncUI();
+  compose();
+});
+
+canvas.addEventListener('pointermove', e => {
+  if (!drag) return;
+  const p = toCanvas(e);
+  if (drag.kind === MOVE) {
+    if (!drag.moved && Math.hypot(p.x - drag.start.x, p.y - drag.start.y) < MIN_DRAG_PX) return;
+    if (!drag.moved) { pushUndo(); drag.moved = true; }
+    const q = toSource(drag.c, p);
+    moveAnn(selected.a, q.x - drag.last.x, q.y - drag.last.y);
+    drag.last = q;
+  } else {
+    drag.cur = drag.kind === TOOL.HIGHLIGHT ? straighten(drag.start, p) : p;
+  }
+  compose();
+});
+
+canvas.addEventListener('pointerup', () => {
+  const d = drag;
+  drag = null;
+  if (!d) return;
+  if (d.kind === MOVE) {
+    if (d.moved) changed();
+    else if (d.reopen) openText(d.c, selected.a, false);
+    return;
+  }
+  if (Math.hypot(d.cur.x - d.start.x, d.cur.y - d.start.y) < MIN_DRAG_PX) return compose();
+  const a = toSource(d.c, d.start), b = toSource(d.c, d.cur);
+  if (d.kind === TOOL.CROP) return cropItem(d.c.it, a, b);
+  pushUndo();
+  d.c.it.anns.push(applyStyle({ type: d.kind, x1: a.x, y1: a.y, x2: b.x, y2: b.y }, d.c.k));
+  changed();
+});
+
+// Crop (source px) = dragged rect ∩ current crop
+function cropItem(it, a, b) {
+  const cur = srcRect(it);
+  const x1 = Math.max(cur.x, Math.floor(Math.min(a.x, b.x))), y1 = Math.max(cur.y, Math.floor(Math.min(a.y, b.y)));
+  const x2 = Math.min(cur.x + cur.w, Math.ceil(Math.max(a.x, b.x))), y2 = Math.min(cur.y + cur.h, Math.ceil(Math.max(a.y, b.y)));
+  if (x2 - x1 < 1 || y2 - y1 < 1) return compose();
+  pushUndo();
+  it.crop = { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
+  refresh();
+}
+
+// ================= TOOLBAR =================
+function setTool(tool) {
+  commitText(TEXT_END.SAVE);
+  S.tool = tool;
+  if (tool !== TOOL.SELECT) selected = null;
+  save();
+  syncUI();
+  compose();
+}
+
+// Toolbar style change; also restyles the selected annotation (only the changed property)
+function setStyle(key, value, prop) {
+  S[key] = value;
+  save();
+  if (selected) {
+    pushUndo();
+    applyStyle(selected.a, cellOfItem(selected.it).k, [prop]);
+    changed();
+  } else syncUI();
+}
+
+function deleteSelected() {
+  if (!selected) return;
+  pushUndo();
+  const anns = selected.it.anns;
+  anns.splice(anns.indexOf(selected.a), 1);
+  selected = null;
+  changed();
+}
+
+function buildSwatches(group, attr, extra = []) {
+  group.prepend(...[...PALETTE, ...extra].map(color => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = color === NO_BG ? 'swatch checker' : 'swatch';
+    b.dataset[attr] = color;
+    b.title = color === NO_BG ? 'No background' : color;
+    if (color !== NO_BG) b.style.backgroundColor = color;
+    return b;
+  }));
+}
+buildSwatches($('inkSwatches'), 'color');
+buildSwatches($('bgSwatches'), 'textbg', [NO_BG]);
+$('bgSwatches').prepend($('bgSwatches').querySelector('.tool-label'));
+
+// ================= EVENTS =================
+document.addEventListener('click', e => {
+  const t = e.target.closest('[data-set], [data-tool], [data-size], [data-color], [data-textbg]');
+  if (!t) return;
+  const ds = t.dataset;
+  if (ds.set) {
+    const [k, v] = ds.set.split('=');
+    S[k] = parse(v);
+    update();
+  } else if (ds.tool) setTool(ds.tool);
+  else if (ds.size) setStyle('size', ds.size, PROP.SIZE);
+  else if (ds.color) setStyle(colorKey(), ds.color, PROP.COLOR);
+  else setStyle('textBg', ds.textbg, PROP.BG);
+});
+$('inkPicker').addEventListener('change', e => setStyle(colorKey(), e.target.value, PROP.COLOR));
+$('bgPicker').addEventListener('change', e => setStyle('textBg', e.target.value, PROP.BG));
+
+$$('[data-bind]').forEach(c => c.addEventListener('input', () => {
+  if (c.value === '') return;
+  let v = c.type === 'checkbox' ? c.checked : parse(c.value);
+  if (typeof v === 'number') v = Math.min(+c.max || Infinity, Math.max(+c.min || 0, v));
+  S[c.dataset.bind] = v;
+  update();
+}));
+$$('[data-bind]').forEach(c => c.addEventListener('blur', syncUI));   // show clamped value after typing
+
+// Tray: reorder / rotate / uncrop / remove (all undoable)
+const move = (from, to) => items.splice(to, 0, items.splice(from, 1)[0]);
+const ACTIONS = {
+  left: i => move(i, i - 1),
+  right: i => move(i, i + 1),
+  rotate: i => { items[i] = { ...items[i], rotation: (items[i].rotation + 90) % 360 }; },
+  uncrop: i => { items[i] = { ...items[i], crop: null }; },
+  remove: i => items.splice(i, 1),
+};
+const bar = $('thumbsBar');
+bar.addEventListener('click', e => {
+  const b = e.target.closest('[data-act]');
+  if (!b) return;
+  pushUndo();
+  selected = null;
+  ACTIONS[b.dataset.act](+b.closest('.thumb-card').dataset.i);
+  refresh();
+});
+bar.addEventListener('dragstart', e => {
+  const card = e.target.closest('.thumb-card');
+  dragIndex = +card.dataset.i;
+  card.classList.add('dragging');
+  e.dataTransfer.effectAllowed = 'move';
+  e.dataTransfer.setData('text/plain', '');   // Firefox needs data to start a drag
+});
+bar.addEventListener('dragend', () => { dragIndex = null; refresh(); });
+bar.addEventListener('drop', e => {
+  const card = e.target.closest('.thumb-card');
+  if (dragIndex === null || !card || +card.dataset.i === dragIndex) return;
+  pushUndo();
+  move(dragIndex, +card.dataset.i);
+});
+
+// Files dropped anywhere / pasted (not while typing text)
+window.addEventListener('dragover', e => e.preventDefault());
+window.addEventListener('drop', e => {
+  e.preventDefault();
+  if (e.dataTransfer.files.length) addImages(fileEntries(e.dataTransfer.files));
+});
+window.addEventListener('paste', e => {
+  if (e.target === textEditor || !e.clipboardData?.files.length) return;
+  addImages(fileEntries(e.clipboardData.files));
+});
+
+window.addEventListener('keydown', e => {
+  if (e.target.closest?.('input, textarea, select')) return;
+  const mod = e.metaKey || e.ctrlKey, k = e.key.toLowerCase();
+  if (mod && k === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
+  else if (mod && k === 'y') { e.preventDefault(); redo(); }
+  else if (mod && k === 's') { e.preventDefault(); download(); }
+  else if (mod && k === 'c' && !getSelection().toString()) { e.preventDefault(); copy(); }
+  else if (!mod && !e.altKey && TOOL_KEYS[k]) setTool(TOOL_KEYS[k]);
+  else if ((k === 'delete' || k === 'backspace') && selected) { e.preventDefault(); deleteSelected(); }
+  else if (k === 'escape') { selected = null; drag = null; syncUI(); compose(); }
+});
+
+// Popup changed the shared delay: pick it up
+window.addEventListener('storage', e => {
+  if (e.key === STORE_KEY) { Object.assign(S, loadSettings()); syncUI(); }
+});
+window.addEventListener('resize', () => commitText(TEXT_END.SAVE));
+
+$('btnAdd').onclick = $('emptyState').onclick = () => $('fileInput').click();
+$('fileInput').onchange = e => { addImages(fileEntries(e.target.files)); e.target.value = ''; };
+$('btnScreen').onclick = $('btnScreenPrompt').onclick = captureScreen;
+$('btnNew').onclick = () => { pushUndo(); items = []; selected = null; refresh(); toast('Cleared (Ctrl/⌘+Z to undo)'); };
+$('btnUndo').onclick = undo;
+$('btnRedo').onclick = redo;
+$('btnCopy').onclick = copy;
+$('btnDownload').onclick = download;
+$('btnDelete').onclick = deleteSelected;
+$('btnSuggest').onclick = () => { Object.assign(S, { mode: 'grid', gridCols: suggestion.cols }); update(); };
+
+if (EXT) {
+  chrome.runtime.onMessage.addListener(m => {
+    if (m.type === 'captures-ready') takeCaptures();
+    else if (m.type === 'prompt-screen') { screenPrompt = true; syncUI(); }
+  });
+  screenPrompt = location.hash === '#screen';
+  takeCaptures();
+}
+render();
