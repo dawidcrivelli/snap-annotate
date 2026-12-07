@@ -352,8 +352,6 @@ const SHOW = {
   quality: () => fmt().lossy,
   palette: () => fmt().palette,
   noAlpha: () => S.bg === 'transparent' && !fmt().alpha,
-  textBg: () => activeType() === TOOL.TEXT,
-  selection: () => !!selected,
   items: () => items.length > 0,
   empty: () => !items.length,
   screenPrompt: () => screenPrompt,
@@ -385,6 +383,11 @@ function syncUI() {
   $$('[data-color]').forEach(b => b.classList.toggle('active', b.dataset.color === S[colorKey()]));
   $$('[data-textbg]').forEach(b => b.classList.toggle('active', b.dataset.textbg === S.textBg));
   $$('[data-need=items]').forEach(b => b.disabled = !items.length);
+  $$('[data-need=text]').forEach(b => b.disabled = activeType() !== TOOL.TEXT);
+  $('btnTextBg').classList.toggle('checker', S.textBg === NO_BG);
+  $('btnTextBg').style.backgroundColor = S.textBg === NO_BG ? '' : S.textBg;
+  $('btnTextBg').style.color = S.textBg === NO_BG ? '' : contrast(S.textBg);
+  $('btnDelete').disabled = !selected;   // always present: a toggling button would reflow the toolbar and move the canvas
   if (S[colorKey()] !== AUTO) $('inkPicker').value = S[colorKey()];
   document.body.classList.toggle('focus', S.panels === PANELS.HIDDEN);
   $('btnPanels').textContent = S.panels === PANELS.HIDDEN ? '☰ Show panels' : '⛶ Focus';
@@ -753,9 +756,8 @@ canvas.addEventListener('pointerdown', e => {
   if (document.activeElement !== document.body) document.activeElement?.blur();   // let tool shortcuts work
   canvas.setPointerCapture(e.pointerId);
   const p = toCanvas(e), c = cellAt(p), hit = hitTest(p);
-  if (S.tool !== TOOL.SELECT) selected = null;   // drawing starts the next element
 
-  if (S.tool === TOOL.SELECT) {
+  if (S.tool === TOOL.SELECT || grabs(hit)) {
     const reopen = hit && hit.a === selected?.a && hit.a.type === TOOL.TEXT;
     selected = hit;
     if (hit) {
@@ -774,15 +776,20 @@ canvas.addEventListener('pointerdown', e => {
     const q = toSource(c, p);
     addAnn(c, applyStyle({ type: TOOL.STEP, x: q.x, y: q.y, n: nextStep() }, c.k));
   } else {
+    selected = null;   // drawing starts the next element
     drag = { kind: S.tool, c, start: p, cur: p };
   }
   syncUI();
   compose();
 });
 
+// Drawing tools grab an existing element under the pointer, for quick edits without switching to Select.
+// Not crop (it acts on the image), not text-on-text (the text tool edits it directly).
+const grabs = hit => !!hit && S.tool !== TOOL.CROP && !(S.tool === TOOL.TEXT && hit.a.type === TOOL.TEXT);
+
 canvas.addEventListener('pointermove', e => {
-  if (!drag) return;
   const p = toCanvas(e);
+  if (!drag) return canvas.toggleAttribute('data-hover', grabs(hitTest(p)));
   if (drag.kind === MOVE) {
     if (!drag.moved && Math.hypot(p.x - drag.start.x, p.y - drag.start.y) < MIN_DRAG_PX) return;
     if (!drag.moved) { pushUndo(); drag.moved = true; }
@@ -883,7 +890,8 @@ function buildSwatches(group, attr, extra = []) {
 }
 buildSwatches($('inkSwatches'), 'color');
 buildSwatches($('bgSwatches'), 'textbg', [NO_BG]);
-$('bgSwatches').prepend($('bgSwatches').querySelector('.tool-label'));
+$('btnTextBg').onclick = () => $('bgSwatches').classList.toggle('hidden');
+document.addEventListener('pointerdown', e => { if (!e.target.closest('.popover-host')) $('bgSwatches').classList.add('hidden'); });
 
 // ================= EVENTS =================
 document.addEventListener('click', e => {
@@ -897,7 +905,10 @@ document.addEventListener('click', e => {
   } else if (ds.tool) setTool(ds.tool);
   else if (ds.size) setSize(SIZES[ds.size][sizeKind()]);
   else if (ds.color) setStyle(colorKey(), ds.color, PROP.COLOR);
-  else setStyle('textBg', ds.textbg, PROP.BG);
+  else {
+    setStyle('textBg', ds.textbg, PROP.BG);
+    $('bgSwatches').classList.add('hidden');
+  }
 });
 let sliding = false;   // undo once per slider drag
 $('sizeRange').addEventListener('input', e => { setSize(+e.target.value, sliding ? UNDO.SKIP : UNDO.PUSH); sliding = true; });

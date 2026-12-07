@@ -414,9 +414,27 @@ body.focus .out-info strong { color: var(--text-muted); }
 .tool-group { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
 .tool-group + .tool-group { border-left: 1px solid var(--border); padding-left: 10px; }
 .toolbar button:not(.swatch) { padding: 6px 9px; font-size: 0.8rem; }
+.toolbar .tool-btn { padding: 5px; width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center; }
+.ico { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .tool-label { font-size: 0.75rem; color: var(--text-muted); margin-right: 2px; min-width: 3.2em; }
 .toolbar .size-range { width: 110px; margin: 0; }
 .toolbar .size-num { width: 58px; padding: 4px 6px; }
+.swatch-bg { width: 34px; font-size: 0.7rem; font-weight: 800; }
+.popover-host { position: relative; }
+.popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 30;
+  display: grid;
+  grid-template-columns: repeat(5, 24px);
+  gap: 6px;
+  padding: 8px;
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
 .swatch-auto {
   font-weight: 800;
   font-size: 0.75rem;
@@ -440,6 +458,7 @@ body.focus .canvas-stage { padding: 8px; }
 #previewCanvas[data-cursor="text"] { cursor: text; }
 #previewCanvas[data-cursor="step"] { cursor: copy; }
 #previewCanvas:not([data-cursor="select"]):not([data-cursor="text"]):not([data-cursor="step"]) { cursor: crosshair; }
+#previewCanvas[data-hover] { cursor: move !important; }   /* over an annotation: any tool grabs it */
 
 .empty-placeholder kbd {
   font: 600 0.75rem ui-monospace, monospace;

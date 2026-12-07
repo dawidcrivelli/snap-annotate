@@ -24,6 +24,8 @@ Every capture is appended to the open editor tab. Paste (`⌘V`) and drop files 
 
 Sizes are free (slider/number, S/M/L presets), per kind: line width, font, marker, step. Text color **A** (default) picks white or black against its background, or against the image when it has none.
 
+Any tool grabs an existing element under the pointer (move cursor): click to select and restyle, drag to move. A just-drawn element stays selected too.
+
 Annotations belong to the image they start on and follow it through reorder, rotate, crop and resize. Layout is linear (vertical/horizontal); a grid is only suggested when the strip gets long.
 
 ## Files

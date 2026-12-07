@@ -1,1 +1,3 @@
 tests/*.png
+tests/out.json
+tmp/

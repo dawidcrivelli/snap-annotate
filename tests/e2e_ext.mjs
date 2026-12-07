@@ -85,6 +85,14 @@ try {
   await ed.run(`document.querySelector('[data-color="auto"]').click()`);
   out.autoInk = await ed.run(`['#ef4444', '#111827', '#fde047', '#ffffff'].map(bg => inkOf({ color: 'auto', bg }))`);
   out.autoInkStored = await ed.run('items[0].anns.find(a => a.type === "text")?.color');
+
+  // text background popover: opens, applies to the selected text, closes
+  const popOpen = `!$('bgSwatches').classList.contains('hidden')`;
+  await ed.run(`$('btnTextBg').click()`);
+  out.bgPopover = { opened: await ed.run(popOpen) };
+  await ed.run(`document.querySelector('[data-textbg="#fde047"]').click()`);
+  Object.assign(out.bgPopover, { bg: await ed.run('items[0].anns.find(a => a.type === "text").bg'), closed: !(await ed.run(popOpen)) });
+  await ed.run(`document.querySelector('[data-textbg="#ef4444"]').click()`);
   out.autoInkBackdrop = await ed.run(`(() => {
     const mk = fill => { const c = document.createElement('canvas'); c.width = c.height = 40; const x = c.getContext('2d'); x.fillStyle = fill; x.fillRect(0, 0, 40, 40); return { img: c }; };
     const a = { type: 'text', color: 'auto', bg: 'none', x: 5, y: 5, w: 20, h: 10 };
@@ -139,6 +147,21 @@ try {
   out.restyleNew = await ed.run(`[${lastArrow}.type, ${lastArrow}.color, Math.round(${lastArrow}.width * cellOfItem(items[1]).k), S.ink, S.sizes.stroke]`);
   await ed.dragTo(at(boxes[1], .2, .5), at(boxes[1], .6, .6));
   out.nextArrow = await ed.run(`[${lastArrow}.color, Math.round(${lastArrow}.width * cellOfItem(items[1]).k), items[1].anns.at(-2).color]`);
+  // drawing tools grab existing elements: click selects, drag moves, no new element
+  const n0 = await ed.run('items[1].anns.length');
+  await ed.click(at(boxes[1], .4, .55));
+  out.grab = { selectedIsLast: await ed.run('selected?.a === items[1].anns.at(-1)'), tool: await ed.run('S.tool'), added: (await ed.run('items[1].anns.length')) - n0 };
+  const y0 = await ed.run('items[1].anns.at(-1).y1');
+  await ed.dragTo(at(boxes[1], .4, .55), at(boxes[1], .4, .75));
+  out.grab.moved = (await ed.run('items[1].anns.at(-1).y1')) > y0;
+  out.grab.added2 = (await ed.run('items[1].anns.length')) - n0;
+  out.toolIcons = await ed.run(`[...document.querySelectorAll('[data-tool]')].map(b => !!b.querySelector('svg') && [...b.childNodes].every(n => n.nodeType !== Node.TEXT_NODE || !n.textContent.trim()))`);
+  out.toolbarH = {};
+  for (const panels of ['shown', 'hidden']) for (const tool of ['arrow', 'text']) {
+    await ed.run(`S.panels = '${panels}'; selected = null; setTool('${tool}')`);
+    out.toolbarH[panels + ':' + tool] = await ed.run(`document.querySelector('.toolbar').offsetHeight`);
+  }
+  await ed.run(`S.panels = 'shown'; setTool('arrow')`);
   out.readouts = await ed.run(`[...document.querySelectorAll('[data-info]')].map(n => n.dataset.info + ': ' + n.textContent)`);
 
   // PNG-8 via worker
