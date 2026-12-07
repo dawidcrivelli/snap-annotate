@@ -20,7 +20,9 @@ Every capture is appended to the open editor tab. Paste (`⌘V`) and drop files 
 
 ## Edit
 `V` select/move · `C` crop · `T` text with background · `R` box · `A` arrow · `H` highlighter (straight only) · `N` numbered step
-`Del` delete · `⌘Z` / `⌘⇧Z` undo/redo · `⌘C` copy · `⌘S` download
+`[` `]` size · `F` focus (hide settings + image tray) · `Del` delete · `⌘Z` / `⌘⇧Z` undo/redo · `⌘C` copy · `⌘S` download
+
+Sizes are free (slider/number, S/M/L presets), per kind: line width, font, marker, step. Text color **A** (default) picks white or black against its background, or against the image when it has none.
 
 Annotations belong to the image they start on and follow it through reorder, rotate, crop and resize. Layout is linear (vertical/horizontal); a grid is only suggested when the strip gets long.
 
@@ -29,3 +31,4 @@ Annotations belong to the image they start on and follow it through reorder, rot
 - `popup.*`: delay and capture mode
 - `editor.*`: stacking, annotation, export
 - `png8.js`: palette PNG encoder (runs in a Worker)
+- `tests/e2e_ext.mjs`: loads the extension in headless Chrome, drives captures and tools (`cd tests && node e2e_ext.mjs`)

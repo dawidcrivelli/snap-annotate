@@ -1,0 +1,148 @@
+// Loads the unpacked extension in headless Chrome and drives captures + editor tools via CDP
+import { spawn } from 'node:child_process';
+import { writeFileSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const EXT_DIR = new URL('..', import.meta.url).pathname;
+const PORT = 9334, HTTP = 8765;
+const http = spawn('python3', ['-m', 'http.server', String(HTTP), '--bind', '127.0.0.1'], { cwd: new URL('.', import.meta.url).pathname, stdio: 'ignore' });
+// Branded Chrome ignores --load-extension: load via CDP Extensions.loadUnpacked over the debugging pipe (fd 3 in, fd 4 out)
+const chrome = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${PORT}`, '--remote-debugging-pipe', '--enable-unsafe-extension-debugging',
+  `--user-data-dir=${mkdtempSync(tmpdir() + '/e2e-ext-')}`, '--window-size=1400,900', `http://127.0.0.1:${HTTP}/testpage.html`],
+  { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+const loaded = await new Promise(res => {
+  let buf = '';
+  chrome.stdio[4].on('data', d => { buf += d; const msgs = buf.split('\0'); buf = msgs.pop(); for (const m of msgs) { const j = JSON.parse(m); if (j.id === 1) res(j); } });
+  chrome.stdio[3].write(JSON.stringify({ id: 1, method: 'Extensions.loadUnpacked', params: { path: EXT_DIR } }) + '\0');
+});
+if (!loaded.result) { console.log('loadUnpacked failed', loaded); process.exit(1); }
+const EXT_ID = loaded.result.id;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const targets = () => fetch(`http://127.0.0.1:${PORT}/json/list`).then(r => r.json()).catch(() => []);
+async function waitTarget(pred, ms = 15000) {
+  for (const t0 = Date.now(); Date.now() - t0 < ms; await sleep(200)) { const t = (await targets()).find(pred); if (t) return t; }
+  throw new Error('target not found: ' + JSON.stringify((await targets()).map(t => [t.type, t.url])) + ' want ' + EXT_ID);
+}
+const errors = [];
+async function connect(t) {
+  const ws = new WebSocket(t.webSocketDebuggerUrl); await new Promise(r => ws.onopen = r);
+  let id = 0; const pending = {};
+  ws.onmessage = m => { const d = JSON.parse(m.data);
+    if (d.id) pending[d.id](d);
+    else if (d.method === 'Runtime.exceptionThrown') errors.push(t.type + ': ' + (d.params.exceptionDetails.exception?.description ?? d.params.exceptionDetails.text));
+    else if (d.method === 'Runtime.consoleAPICalled' && d.params.type === 'error') errors.push(t.type + ': ' + d.params.args.map(a => a.value ?? a.description).join(' ')); };
+  const send = (method, params = {}) => new Promise(r => { pending[++id] = r; ws.send(JSON.stringify({ id, method, params })); });
+  await send('Runtime.enable');
+  const run = async expr => { const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
+    if (r.result.exceptionDetails) throw new Error(expr.slice(0, 80) + ' → ' + JSON.stringify(r.result.exceptionDetails.exception?.description)); return r.result.result.value; };
+  const mouse = (type, x, y, buttons = 0) => send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons, clickCount: 1 });
+  const dragTo = async ([x1, y1], [x2, y2]) => { await mouse('mousePressed', x1, y1, 1); for (let i = 1; i <= 5; i++) await mouse('mouseMoved', x1 + (x2 - x1) * i / 5, y1 + (y2 - y1) * i / 5, 1); await mouse('mouseReleased', x2, y2); };
+  const click = async ([x, y]) => { await mouse('mousePressed', x, y, 1); await mouse('mouseReleased', x, y); };
+  const key = (key, code, vk, modifiers = 0, text) => send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: vk, modifiers, text })
+    .then(() => send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: vk, modifiers }));
+  return { send, run, dragTo, click, key, ws };
+}
+const out = {};
+try {
+  const sw = await connect(await waitTarget(t => t.type === 'service_worker' && t.url === `chrome-extension://${EXT_ID}/background.js`));
+  const extId = EXT_ID;
+  const pageT = await waitTarget(t => t.url.includes('testpage.html'));
+  const page = await connect(pageT);
+
+  // 1) visible capture from the service worker → editor opens with 1 image
+    const ids = await sw.run(`chrome.tabs.query({}).then(t => { const p = t.find(x => x.url?.includes('testpage')); return [p.id, p.windowId]; })`);
+  await sw.run(`capture('visible', 0, ${ids[1]})`);
+  const ed = await connect(await waitTarget(t => t.url.startsWith(`chrome-extension://${extId}/editor.html`)));
+  for (let i = 0; i < 50 && !(await ed.run('typeof items !== "undefined" && items.length').catch(() => 0)); i++) await sleep(200);
+  out.afterVisible = await ed.run('items.map(i => [i.img.naturalWidth, i.img.naturalHeight, i.crop])');
+
+  // 2) region capture: overlay on the test page, real drag, crop arrives as fractions
+  await sw.run(`chrome.tabs.update(${ids[0]}, { active: true })`); await sleep(300);
+  sw.run(`capture('region', 1, ${ids[1]})`);   // 1 s delay exercises the badge countdown
+  await sleep(1300);
+  for (let i = 0; i < 30 && !(await page.run('document.documentElement.lastElementChild.style.cursor === "crosshair"')); i++) await sleep(100);
+  await page.dragTo([100, 100], [700, 500]);
+  for (let i = 0; i < 50 && (await ed.run('items.length')) < 2; i++) await sleep(200);
+  out.afterRegion = await ed.run('items.map(i => i.crop)');
+  out.vp = await page.run('[innerWidth, innerHeight, devicePixelRatio]');
+
+  // 3) annotate in the editor with real input
+  const R = async () => ed.run(`(() => { const r = canvas.getBoundingClientRect(); return cells.map(c => { const [x, y, w, h] = c.box, s = r.width / canvas.width; return [r.left + x * s, r.top + y * s, w * s, h * s]; }); })()`);
+  const at = (b, fx, fy) => [b[0] + b[2] * fx, b[1] + b[3] * fy];
+  let boxes = await R();
+  await ed.run(`setTool('arrow')`); await ed.dragTo(at(boxes[0], .2, .2), at(boxes[0], .5, .5));
+  await ed.run(`setTool('rect')`); await ed.dragTo(at(boxes[0], .6, .2), at(boxes[0], .9, .6));
+  await ed.run(`setTool('highlight')`); await ed.dragTo(at(boxes[1], .1, .3), at(boxes[1], .8, .34));   // slightly diagonal
+  await ed.run(`setTool('step')`); await ed.click(at(boxes[1], .2, .7)); await ed.click(at(boxes[1], .3, .7));
+  await ed.run(`setTool('text');`); await ed.click(at(boxes[0], .1, .8)); await sleep(100);
+  await ed.send('Input.insertText', { text: 'Hello there' });
+  await ed.key('Enter', 'Enter', 13, 0, '\r');
+  out.textSelectedAfterTyping = await ed.run('selected?.a.type');
+  await ed.run(`document.querySelector('[data-color="#3b82f6"]').click()`);
+  out.textColorAfterSwatch = await ed.run('items[0].anns.find(a => a.type === "text")?.color');
+
+  // auto text color: white on red/black, black on yellow/white; image backdrop when no box
+  await ed.run(`document.querySelector('[data-color="auto"]').click()`);
+  out.autoInk = await ed.run(`['#ef4444', '#111827', '#fde047', '#ffffff'].map(bg => inkOf({ color: 'auto', bg }))`);
+  out.autoInkStored = await ed.run('items[0].anns.find(a => a.type === "text")?.color');
+  out.autoInkBackdrop = await ed.run(`(() => {
+    const mk = fill => { const c = document.createElement('canvas'); c.width = c.height = 40; const x = c.getContext('2d'); x.fillStyle = fill; x.fillRect(0, 0, 40, 40); return { img: c }; };
+    const a = { type: 'text', color: 'auto', bg: 'none', x: 5, y: 5, w: 20, h: 10 };
+    return [inkOf(a, mk('#000')), inkOf(a, mk('#fff'))]; })()`);
+
+  // free size: slider drag = one undo step, number box, [ ] keys, presets follow the active kind
+  const textSize = 'Math.round((a => a.size * cellOfItem(items[0]).k)(items[0].anns.find(a => a.type === "text")))';
+  const undo0 = await ed.run('undoStack.length');
+  await ed.run(`(() => { const r = $('sizeRange'); for (const v of [30, 40, 48]) { r.value = v; r.dispatchEvent(new Event('input')); } r.dispatchEvent(new Event('change')); })()`);
+  out.slider = { label: await ed.run(`$('sizeLabel').textContent`), size: await ed.run(textSize), undoSteps: (await ed.run('undoStack.length')) - undo0 };
+  await ed.run(`$('sizeNum').focus(); $('sizeNum').select()`);
+  await ed.send('Input.insertText', { text: '60' });
+  await ed.key('Enter', 'Enter', 13, 0, '\r');
+  out.sizeNum = await ed.run(textSize);
+  await ed.key(']', 'BracketRight', 221, 0, ']');
+  out.sizeKey = await ed.run(textSize);
+  await ed.run(`setTool('arrow')`);
+  out.arrowKind = await ed.run(`[$('sizeLabel').textContent, $('sizeRange').max, S.sizes.stroke]`);
+
+  // focus mode hides sidebar and tray, canvas grows
+  const cw = 'Math.round(canvas.getBoundingClientRect().width)';
+  const w0 = await ed.run(cw);
+  await ed.key('f', 'KeyF', 70, 0, 'f');
+  out.focus = { sidebar: await ed.run(`getComputedStyle(document.querySelector('.sidebar')).display`), tray: await ed.run(`getComputedStyle($('thumbsBar')).display`), w0, w1: await ed.run(cw) };
+  await sleep(200);
+  writeFileSync('e2e_ext_focus.png', Buffer.from((await ed.send('Page.captureScreenshot')).result.data, 'base64'));
+  await ed.run('togglePanels()');
+  out.unfocus = await ed.run(`getComputedStyle(document.querySelector('.sidebar')).display`);
+  out.anns = await ed.run('items.map(i => i.anns.map(a => a.type === "highlight" ? [a.type, Math.abs(a.y1 - a.y2) < 1e-6] : a.type === "step" ? [a.type, a.n] : a.type === "text" ? [a.type, a.text] : [a.type]))');
+
+  // select + move arrow, delete, undo
+  await ed.run(`setTool('select')`);
+  const before = await ed.run('JSON.stringify(items[0].anns[0])');
+  await ed.dragTo(at(boxes[0], .35, .35), at(boxes[0], .45, .35));
+  out.arrowMoved = before !== (await ed.run('JSON.stringify(items[0].anns[0])'));
+  await ed.key('Delete', 'Delete', 46);
+  out.afterDelete = await ed.run('items[0].anns.length');
+  await ed.key('z', 'KeyZ', 90, 4 /* meta */);
+  out.afterUndo = await ed.run('items[0].anns.length');
+
+  // crop tool on image 0 (anns survive, layout updates)
+  await ed.run(`setTool('crop')`); boxes = await R();
+  await ed.dragTo(at(boxes[0], .05, .05), at(boxes[0], .95, .9));
+  out.crop0 = await ed.run('items[0].crop');
+  out.suggestion = await ed.run('suggestion');
+
+  // PNG-8 via worker
+  await ed.run(`window.__workers = 0; const W0 = Worker; window.Worker = class extends W0 { constructor(...a) { super(...a); window.__workers++; } }; S.format = 'png8'; update();`);
+  out.png8 = await ed.run(`getBlob().then(async r => { const b = await createImageBitmap(r.blob); return { note: r.note, kb: Math.round(r.blob.size / 1024), dims: [b.width, b.height], canvas: [canvas.width, canvas.height], workers: window.__workers }; })`);
+  await ed.run(`S.format = 'png'; update(); setTool('select')`);
+  await sleep(500);
+  writeFileSync('e2e_ext_editor.png', Buffer.from((await ed.send('Page.captureScreenshot')).result.data, 'base64'));
+
+  // popup renders with shortcuts
+  await sw.run(`chrome.tabs.create({ url: 'popup.html' })`);
+  const pop = await connect(await waitTarget(t => t.url.endsWith('popup.html')));
+  await sleep(300);
+  out.popup = await pop.run('[...document.querySelectorAll("button")].map(b => b.textContent.trim().replace(/\\s+/g, " "))');
+} catch (e) { out.error = String(e); }
+console.log(JSON.stringify(out, null, 1), '\nerrors:', errors);
+chrome.kill(); http.kill(); process.exit(0);

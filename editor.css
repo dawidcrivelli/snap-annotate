@@ -422,7 +422,22 @@ dialog::backdrop { background: rgba(2, 6, 23, 0.75); }
 .tool-group { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
 .tool-group + .tool-group { border-left: 1px solid var(--border); padding-left: 10px; }
 .toolbar button:not(.swatch) { padding: 6px 9px; font-size: 0.8rem; }
-.tool-label { font-size: 0.75rem; color: var(--text-muted); margin-right: 2px; }
+.tool-label { font-size: 0.75rem; color: var(--text-muted); margin-right: 2px; min-width: 3.2em; }
+.toolbar .size-range { width: 110px; margin: 0; }
+.toolbar .size-num { width: 58px; padding: 4px 6px; }
+.swatch-auto {
+  font-weight: 800;
+  font-size: 0.75rem;
+  color: #111827;
+  background: linear-gradient(135deg, #ffffff 50%, #111827 50%);
+  text-shadow: 0 0 2px #ffffff;
+}
+
+/* Focus mode: settings sidebar and image tray hidden, canvas gets the room */
+body.focus .app-shell { grid-template-columns: minmax(0, 1fr); }
+body.focus .sidebar, body.focus .thumbs-strip { display: none !important; }
+body.focus .workspace { padding: 8px; gap: 8px; }
+body.focus .canvas-stage { padding: 8px; }
 .delay-pick { display: flex; align-items: center; gap: 4px; font-size: 0.84rem; color: var(--text-muted); }
 
 /* Stage scrolls when zoomed to 100%; auto margins keep the canvas centered otherwise */

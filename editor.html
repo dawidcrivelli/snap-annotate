@@ -23,6 +23,7 @@
           <option value="10">10 s</option>
         </select>
       </label>
+      <button id="btnPanels" type="button" title="Hide layout settings and image tray to edit with more room (F)">⛶ Focus</button>
       <button id="btnScreen" type="button" title="Capture any window or screen">🖥 Screen / window</button>
       <button id="btnAdd" type="button">+ Add images</button>
       <button id="btnNew" type="button" class="btn-danger" data-need="items" title="Remove all images (undoable)">New</button>
@@ -201,13 +202,17 @@
           <button type="button" data-tool="step" title="Numbered step (N)">① Step</button>
         </div>
         <div class="tool-group" id="inkSwatches">
+          <button type="button" class="swatch swatch-auto" data-color="auto" data-show="textBg" title="Auto: white or black, whichever reads best">A</button>
           <input type="color" id="inkPicker" class="color-input" title="Custom color" />
         </div>
         <div class="tool-group" id="bgSwatches" data-show="textBg">
           <span class="tool-label">Text bg</span>
           <input type="color" id="bgPicker" class="color-input" title="Custom text background" />
         </div>
-        <div class="tool-group">
+        <div class="tool-group" title="Size in output px ([ and ] to adjust)">
+          <span class="tool-label" id="sizeLabel"></span>
+          <input type="range" id="sizeRange" class="size-range" />
+          <input type="number" id="sizeNum" class="size-num" min="1" max="160" />
           <button type="button" data-size="S" title="Small">S</button>
           <button type="button" data-size="M" title="Medium">M</button>
           <button type="button" data-size="L" title="Large">L</button>
@@ -231,7 +236,7 @@
             <p><strong>Capture</strong> with the toolbar button (<kbd>⌥⇧V</kbd> visible, <kbd>⌥⇧R</kbd> region) or 🖥 above,<br />
               <strong>paste</strong> (<kbd>⌘V</kbd>), <strong>drop</strong> files anywhere, or click here to browse.</p>
             <p>Tools: <kbd>V</kbd> select <kbd>C</kbd> crop <kbd>T</kbd> text <kbd>R</kbd> box <kbd>A</kbd> arrow <kbd>H</kbd> highlight <kbd>N</kbd> step
-              • <kbd>Del</kbd> delete • <kbd>⌘Z</kbd> undo • <kbd>⌘C</kbd> copy • <kbd>⌘S</kbd> save</p>
+              • <kbd>[</kbd> <kbd>]</kbd> size • <kbd>F</kbd> focus • <kbd>Del</kbd> delete • <kbd>⌘Z</kbd> undo • <kbd>⌘C</kbd> copy • <kbd>⌘S</kbd> save</p>
           </div>
           <canvas id="previewCanvas" data-show="items"></canvas>
         </div>

@@ -20,17 +20,27 @@ const ARROW_HEAD_ANGLE = 0.45;   // radians off the shaft
 const ARROW_HEAD_RATIO = 4;      // head length / stroke width
 const LINE_HEIGHT = 1.25;
 const TEXT_PAD = 0.35;           // text box padding / font size
+const TEXT_PROBE_EM = 6;         // width (in font sizes) sampled for AUTO color while a new text has no box
 const ACCENT = '#38bdf8';
 const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
 const PALETTE = ['#ef4444', '#f97316', '#fde047', '#22c55e', '#3b82f6', '#a855f7', '#111827', '#ffffff'];
 const NO_BG = 'none';
-const SIZES = {   // output px
+const AUTO = 'auto';             // text color: black or white, whichever reads best on what's behind it
+const BACKDROP_SAMPLE = 8;       // px side of the downscaled patch averaged for AUTO text without a background
+const SIZES = {   // presets, output px
   S: { stroke: 3, font: 16, step: 12, marker: 14 },
   M: { stroke: 5, font: 22, step: 16, marker: 22 },
   L: { stroke: 8, font: 32, step: 22, marker: 32 },
 };
+const SIZE_KIND = { STROKE: 'stroke', FONT: 'font', MARKER: 'marker', STEP: 'step' };
+const SIZE_RANGE = { stroke: [1, 40], font: [8, 160], marker: [4, 80], step: [6, 80] };   // output px
+const SIZE_LABEL = { stroke: 'Width', font: 'Font', marker: 'Marker', step: 'Step' };
 const TOOL = { SELECT: 'select', CROP: 'crop', TEXT: 'text', RECT: 'rect', ARROW: 'arrow', HIGHLIGHT: 'highlight', STEP: 'step' };
 const TOOL_KEYS = { v: TOOL.SELECT, c: TOOL.CROP, t: TOOL.TEXT, r: TOOL.RECT, a: TOOL.ARROW, h: TOOL.HIGHLIGHT, n: TOOL.STEP };
+const COLOR_KEY = { [TOOL.HIGHLIGHT]: 'marker', [TOOL.TEXT]: 'textInk' };   // setting holding each tool's color; others: ink
+const SIZE_OF = { [TOOL.TEXT]: SIZE_KIND.FONT, [TOOL.STEP]: SIZE_KIND.STEP, [TOOL.HIGHLIGHT]: SIZE_KIND.MARKER };   // others: stroke
+const PANELS = { SHOWN: 'shown', HIDDEN: 'hidden' };   // hidden = focus mode: sidebar and tray out of the way
+const UNDO = { PUSH: 'push', SKIP: 'skip' };
 const PROP = { COLOR: 'color', BG: 'bg', SIZE: 'size' };
 const ALL_PROPS = Object.values(PROP);
 const OVERLAY = { ON: 'on', OFF: 'off' };
@@ -47,12 +57,15 @@ const DEFAULTS = {
   format: 'png', quality: 90, colors: 256, dither: true,
   resizeMode: 'maxLong', maxPx: 2500, scale: 100,
   gap: 0, pad: 0, bg: '#ffffff',
-  tool: TOOL.ARROW, size: 'M', ink: '#ef4444', marker: '#fde047', textBg: '#ffffff', zoom: 'fit', delay: 0,
+  tool: TOOL.ARROW, sizes: { ...SIZES.M }, ink: '#ef4444', textInk: AUTO, marker: '#fde047', textBg: '#ef4444',
+  zoom: 'fit', delay: 0, panels: PANELS.SHOWN,
 };
 
 const loadSettings = () => { try { return JSON.parse(localStorage.getItem(STORE_KEY)) ?? {}; } catch { return {}; } };
 const S = { ...DEFAULTS, ...loadSettings() };
 if (!FORMATS[S.format]) S.format = DEFAULTS.format;
+S.sizes = { ...DEFAULTS.sizes, ...S.sizes };
+delete S.size;   // pre-slider S/M/L setting
 
 let items = [];          // { name, img, url, rotation, crop: {x,y,w,h} source px | null, anns: [] }
 let cells = [];          // per item on canvas: { it, k (source→output scale), m, inv, box }
@@ -175,6 +188,24 @@ const contrast = hex => {
   const n = parseInt(hex.slice(1), 16);
   return (n >> 16) * 0.299 + (n >> 8 & 255) * 0.587 + (n & 255) * 0.114 > 160 ? '#111827' : '#ffffff';
 };
+// Average color of the image under box b (source px), as #rrggbb
+const sampler = Object.assign(document.createElement('canvas'), { width: BACKDROP_SAMPLE, height: BACKDROP_SAMPLE })
+  .getContext('2d', { willReadFrequently: true });
+function backdrop(img, b) {
+  const x = Math.max(0, b.x), y = Math.max(0, b.y);
+  const w = Math.min(img.naturalWidth ?? img.width, b.x + b.w) - x, h = Math.min(img.naturalHeight ?? img.height, b.y + b.h) - y;
+  if (w < 1 || h < 1) return '#ffffff';
+  sampler.imageSmoothingQuality = 'high';
+  sampler.drawImage(img, x, y, w, h, 0, 0, BACKDROP_SAMPLE, BACKDROP_SAMPLE);
+  const d = sampler.getImageData(0, 0, BACKDROP_SAMPLE, BACKDROP_SAMPLE).data, sum = [0, 0, 0];
+  for (let i = 0; i < d.length; i += 4) for (let j = 0; j < 3; j++) sum[j] += d[i + j];
+  return '#' + sum.map(v => Math.round(v / (d.length / 4)).toString(16).padStart(2, '0')).join('');
+}
+
+// Text color to draw: AUTO = black/white against its box, or the image under it when it has none
+const inkOf = (a, it) => a.color !== AUTO ? a.color
+  : contrast(a.bg !== NO_BG ? a.bg : it ? backdrop(it.img, bbox(a)) : '#ffffff');
+
 const line = (ctx, a) => { ctx.beginPath(); ctx.moveTo(a.x1, a.y1); ctx.lineTo(a.x2, a.y2); ctx.stroke(); };
 
 // Drawn in the owner image's source px (ctx already transformed)
@@ -216,7 +247,7 @@ const DRAW = {
     ctx.textBaseline = 'middle';
     ctx.fillText(String(a.n), a.x, a.y + a.r * 0.06);
   },
-  text(ctx, a) {
+  text(ctx, a, it) {
     ctx.font = `600 ${a.size}px ${FONT}`;
     const lines = a.text.split('\n'), lh = a.size * LINE_HEIGHT, pad = a.size * TEXT_PAD;
     a.w = Math.max(...lines.map(l => ctx.measureText(l).width)) + 2 * pad;   // cached box for hit-testing
@@ -227,7 +258,7 @@ const DRAW = {
       ctx.roundRect(a.x, a.y, a.w, a.h, a.size * 0.25);
       ctx.fill();
     }
-    ctx.fillStyle = a.color;
+    ctx.fillStyle = inkOf(a, it);
     ctx.textBaseline = 'middle';
     lines.forEach((l, i) => ctx.fillText(l, a.x + pad, a.y + pad + (i + 0.5) * lh));
   },
@@ -269,16 +300,23 @@ function moveAnn(a, dx, dy) {
 }
 
 // Apply current toolbar style to an annotation; sizes are output px converted by k (source→output scale)
+const colorKeyOf = type => COLOR_KEY[type] ?? 'ink';
+const sizeKindOf = type => SIZE_OF[type] ?? SIZE_KIND.STROKE;
+const activeType = () => selected?.a.type ?? S.tool;
+const sizeProp = type => type === TOOL.TEXT ? 'size' : type === TOOL.STEP ? 'r' : 'width';   // annotation field (source px)
+
 function applyStyle(a, k, props = ALL_PROPS) {
-  const sz = SIZES[S.size], marker = a.type === TOOL.HIGHLIGHT;
-  if (props.includes(PROP.COLOR)) a.color = marker ? S.marker : S.ink;
+  if (props.includes(PROP.COLOR)) a.color = S[colorKeyOf(a.type)];
   if (props.includes(PROP.BG) && a.type === TOOL.TEXT) a.bg = S.textBg;
-  if (props.includes(PROP.SIZE)) {
-    if (a.type === TOOL.TEXT) a.size = sz.font / k;
-    else if (a.type === TOOL.STEP) a.r = sz.step / k;
-    else a.width = (marker ? sz.marker : sz.stroke) / k;
-  }
+  if (props.includes(PROP.SIZE)) a[sizeProp(a.type)] = S.sizes[sizeKindOf(a.type)] / k;
   return a;
+}
+
+// Toolbar takes over a selected annotation's style, so tweaks start from what it has
+function adoptStyle(a, k) {
+  S[colorKeyOf(a.type)] = a.color;
+  if (a.type === TOOL.TEXT) S.textBg = a.bg;
+  S.sizes[sizeKindOf(a.type)] = Math.round(a[sizeProp(a.type)] * k);
 }
 
 const nextStep = () => 1 + Math.max(0, ...items.flatMap(it => it.anns).filter(a => a.type === TOOL.STEP).map(a => a.n));
@@ -312,14 +350,15 @@ const SHOW = {
   quality: () => fmt().lossy,
   palette: () => fmt().palette,
   noAlpha: () => S.bg === 'transparent' && !fmt().alpha,
-  textBg: () => (selected?.a.type ?? S.tool) === TOOL.TEXT,
+  textBg: () => activeType() === TOOL.TEXT,
   selection: () => !!selected,
   items: () => items.length > 0,
   empty: () => !items.length,
   screenPrompt: () => screenPrompt,
 };
 
-const colorKey = () => (selected?.a.type ?? S.tool) === TOOL.HIGHLIGHT ? 'marker' : 'ink';
+const colorKey = () => colorKeyOf(activeType());
+const sizeKind = () => sizeKindOf(activeType());
 
 // Reflect settings into all controls (skip the focused input so typing isn't overwritten)
 function syncUI() {
@@ -335,11 +374,18 @@ function syncUI() {
   $$('[data-show]').forEach(n => n.classList.toggle('hidden', !SHOW[n.dataset.show]()));
   $$('[data-out]').forEach(o => o.textContent = `${S[o.dataset.out]}%`);
   $$('[data-tool]').forEach(b => b.classList.toggle('active', b.dataset.tool === S.tool));
-  $$('[data-size]').forEach(b => b.classList.toggle('active', b.dataset.size === S.size));
+  const kind = sizeKind(), size = S.sizes[kind];
+  $$('[data-size]').forEach(b => b.classList.toggle('active', SIZES[b.dataset.size][kind] === size));
+  [$('sizeRange').min, $('sizeRange').max] = SIZE_RANGE[kind];
+  $('sizeRange').value = size;
+  if (document.activeElement !== $('sizeNum')) $('sizeNum').value = size;
+  $('sizeLabel').textContent = SIZE_LABEL[kind];
   $$('[data-color]').forEach(b => b.classList.toggle('active', b.dataset.color === S[colorKey()]));
   $$('[data-textbg]').forEach(b => b.classList.toggle('active', b.dataset.textbg === S.textBg));
   $$('[data-need=items]').forEach(b => b.disabled = !items.length);
-  $('inkPicker').value = S[colorKey()];
+  if (S[colorKey()] !== AUTO) $('inkPicker').value = S[colorKey()];
+  document.body.classList.toggle('focus', S.panels === PANELS.HIDDEN);
+  $('btnPanels').textContent = S.panels === PANELS.HIDDEN ? '☰ Show panels' : '⛶ Focus';
   if (S.textBg !== NO_BG) $('bgPicker').value = S.textBg;
   $('btnUndo').disabled = !undoStack.length;
   $('btnRedo').disabled = !redoStack.length;
@@ -407,7 +453,7 @@ function drawAnns(ctx, it, m) {
     if (a.editing) continue;
     ctx.save();
     ctx.setTransform(m);
-    DRAW[a.type](ctx, a);
+    DRAW[a.type](ctx, a, it);
     ctx.restore();
   }
 }
@@ -661,7 +707,7 @@ function openText(c, a, isNew) {
     font: `600 ${fontPx}px ${FONT}`,
     lineHeight: String(LINE_HEIGHT),
     padding: `${fontPx * TEXT_PAD}px`,
-    color: a.color,
+    color: inkOf({ ...a, w: a.w || a.size * TEXT_PROBE_EM, h: a.h || a.size * LINE_HEIGHT }, c.it),   // new text has no box yet
     background: a.bg === NO_BG ? 'rgba(15, 23, 42, 0.35)' : a.bg,
   });
   textEditor.value = a.text;
@@ -708,9 +754,8 @@ canvas.addEventListener('pointerdown', e => {
     const reopen = hit && hit.a === selected?.a && hit.a.type === TOOL.TEXT;
     selected = hit;
     if (hit) {
-      S[hit.a.type === TOOL.HIGHLIGHT ? 'marker' : 'ink'] = hit.a.color;   // toolbar shows its style
-      if (hit.a.type === TOOL.TEXT) S.textBg = hit.a.bg;
       const hc = cellOfItem(hit.it);
+      adoptStyle(hit.a, hc.k);
       drag = { kind: MOVE, c: hc, start: p, last: toSource(hc, p), moved: false, reopen };
     }
   } else if (S.tool === TOOL.TEXT) {
@@ -788,12 +833,23 @@ function setTool(tool) {
 // Toolbar style change; also restyles the selected annotation (only the changed property)
 function setStyle(key, value, prop) {
   S[key] = value;
+  restyle(prop);
+}
+
+// Size of the active tool / selection, clamped to its range; a slider drag records one undo step
+function setSize(value, undo = UNDO.PUSH) {
+  const kind = sizeKind(), [lo, hi] = SIZE_RANGE[kind];
+  if (!isFinite(value)) return syncUI();
+  S.sizes[kind] = Math.min(hi, Math.max(lo, Math.round(value)));
+  restyle(PROP.SIZE, undo);
+}
+
+function restyle(prop, undo = UNDO.PUSH) {
   save();
-  if (selected) {
-    pushUndo();
-    applyStyle(selected.a, cellOfItem(selected.it).k, [prop]);
-    changed();
-  } else syncUI();
+  if (!selected) return syncUI();
+  if (undo === UNDO.PUSH) pushUndo();
+  applyStyle(selected.a, cellOfItem(selected.it).k, [prop]);
+  changed();
 }
 
 function deleteSelected() {
@@ -830,10 +886,21 @@ document.addEventListener('click', e => {
     S[k] = parse(v);
     update();
   } else if (ds.tool) setTool(ds.tool);
-  else if (ds.size) setStyle('size', ds.size, PROP.SIZE);
+  else if (ds.size) setSize(SIZES[ds.size][sizeKind()]);
   else if (ds.color) setStyle(colorKey(), ds.color, PROP.COLOR);
   else setStyle('textBg', ds.textbg, PROP.BG);
 });
+let sliding = false;   // undo once per slider drag
+$('sizeRange').addEventListener('input', e => { setSize(+e.target.value, sliding ? UNDO.SKIP : UNDO.PUSH); sliding = true; });
+$('sizeRange').addEventListener('change', () => { sliding = false; });
+$('sizeNum').addEventListener('change', e => setSize(+e.target.value));
+$('sizeNum').addEventListener('keydown', e => { if (e.key === 'Enter') e.target.blur(); });
+const togglePanels = () => {
+  S.panels = S.panels === PANELS.HIDDEN ? PANELS.SHOWN : PANELS.HIDDEN;
+  commitText(TEXT_END.SAVE);   // its overlay would sit at the old position
+  save();
+  syncUI();
+};
 $('inkPicker').addEventListener('change', e => setStyle(colorKey(), e.target.value, PROP.COLOR));
 $('bgPicker').addEventListener('change', e => setStyle('textBg', e.target.value, PROP.BG));
 
@@ -898,6 +965,8 @@ window.addEventListener('keydown', e => {
   else if (mod && k === 's') { e.preventDefault(); download(); }
   else if (mod && k === 'c' && !getSelection().toString()) { e.preventDefault(); copy(); }
   else if (!mod && !e.altKey && TOOL_KEYS[k]) setTool(TOOL_KEYS[k]);
+  else if (!mod && k === 'f') togglePanels();
+  else if (!mod && (k === '[' || k === ']')) setSize(S.sizes[sizeKind()] + (k === ']' ? 1 : -1));
   else if ((k === 'delete' || k === 'backspace') && selected) { e.preventDefault(); deleteSelected(); }
   else if (k === 'escape') { selected = null; drag = null; syncUI(); compose(); }
 });
@@ -917,6 +986,7 @@ $('btnRedo').onclick = redo;
 $('btnCopy').onclick = copy;
 $('btnDownload').onclick = download;
 $('btnDelete').onclick = deleteSelected;
+$('btnPanels').onclick = togglePanels;
 $('btnSuggest').onclick = () => { Object.assign(S, { mode: 'grid', gridCols: suggestion.cols }); update(); };
 
 if (EXT) {
