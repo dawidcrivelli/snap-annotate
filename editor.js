@@ -13,6 +13,15 @@ const TOAST_MS = 2400;
 const UNDO_LIMIT = 100;
 const HIT_PX = 6;             // pointer tolerance (output px)
 const MIN_DRAG_PX = 4;        // shorter drags count as clicks
+const MIN_BOX_PX = 4;         // smallest box side a resize allows (output px)
+const PEN_STEP_PX = 2;        // freehand: skip points closer than this to the last (output px)
+const HANDLE_PX = 5;          // handle half-size (screen px)
+const HANDLE_HIT_PX = 9;      // handle grab radius (screen px)
+const ROTATE_GAP_PX = 24;     // rotation knob distance outside the box (screen px)
+const ROTATE_SNAP = Math.PI / 12;    // Shift while rotating: 15° steps
+const ROTATE_STICK = Math.PI / 60;   // within 3° of a right angle snaps to it
+const BOX_HANDLES = [[-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]];   // box-local (±1 = edge)
+const HANDLE = { BOX: 'box', ROTATE: 'rotate', END: 'end', SCALE: 'scale', RADIUS: 'radius' };
 const LONG_ASPECT = 2.5;      // linear stacks longer than this (long:short) get a grid suggestion
 const GRID_MIN_ITEMS = 3;
 const GRAB_TIMEOUT_MS = 1500;
@@ -35,8 +44,8 @@ const SIZES = {   // presets, output px
 const SIZE_KIND = { STROKE: 'stroke', FONT: 'font', MARKER: 'marker', STEP: 'step' };
 const SIZE_RANGE = { stroke: [1, 40], font: [8, 160], marker: [4, 80], step: [6, 80] };   // output px
 const SIZE_LABEL = { stroke: 'Width', font: 'Font', marker: 'Marker', step: 'Step' };
-const TOOL = { SELECT: 'select', CROP: 'crop', TEXT: 'text', RECT: 'rect', ARROW: 'arrow', HIGHLIGHT: 'highlight', STEP: 'step' };
-const TOOL_KEYS = { v: TOOL.SELECT, c: TOOL.CROP, t: TOOL.TEXT, r: TOOL.RECT, a: TOOL.ARROW, h: TOOL.HIGHLIGHT, n: TOOL.STEP };
+const TOOL = { SELECT: 'select', CROP: 'crop', TEXT: 'text', RECT: 'rect', ARROW: 'arrow', PEN: 'pen', HIGHLIGHT: 'highlight', STEP: 'step' };
+const TOOL_KEYS = { v: TOOL.SELECT, c: TOOL.CROP, t: TOOL.TEXT, r: TOOL.RECT, a: TOOL.ARROW, p: TOOL.PEN, h: TOOL.HIGHLIGHT, n: TOOL.STEP };
 const COLOR_KEY = { [TOOL.HIGHLIGHT]: 'marker', [TOOL.TEXT]: 'textInk' };   // setting holding each tool's color; others: ink
 const SIZE_OF = { [TOOL.TEXT]: SIZE_KIND.FONT, [TOOL.STEP]: SIZE_KIND.STEP, [TOOL.HIGHLIGHT]: SIZE_KIND.MARKER };   // others: stroke
 const PANELS = { SHOWN: 'shown', HIDDEN: 'hidden' };   // hidden = focus mode: sidebar and tray out of the way
@@ -45,7 +54,7 @@ const PROP = { COLOR: 'color', BG: 'bg', SIZE: 'size' };
 const ALL_PROPS = Object.values(PROP);
 const OVERLAY = { ON: 'on', OFF: 'off' };
 const TEXT_END = { SAVE: 'save', CANCEL: 'cancel' };
-const MOVE = 'move';
+const MOVE = 'move', RESIZE = 'resize';   // drag kinds besides drawing tools
 const FORMATS = {
   png: { mime: 'image/png', ext: 'png', alpha: true },
   png8: { mime: 'image/png', ext: 'png', alpha: true, palette: true },
@@ -211,12 +220,44 @@ const inkOf = (a, it) => a.color !== AUTO ? a.color
 const line = (ctx, a) => { ctx.beginPath(); ctx.moveTo(a.x1, a.y1); ctx.lineTo(a.x2, a.y2); ctx.stroke(); };
 
 // Drawn in the owner image's source px (ctx already transformed)
+// Box frame: center, half sizes, axes u/v rotated by a.angle (radians, about the center)
+function frame(a) {
+  const t = a.angle ?? 0;
+  return {
+    cx: (a.x1 + a.x2) / 2, cy: (a.y1 + a.y2) / 2, hw: Math.abs(a.x2 - a.x1) / 2, hh: Math.abs(a.y2 - a.y1) / 2,
+    u: { x: Math.cos(t), y: Math.sin(t) }, v: { x: -Math.sin(t), y: Math.cos(t) },
+  };
+}
+const local = (f, hx, hy) => ({ x: f.cx + hx * f.hw * f.u.x + hy * f.hh * f.v.x, y: f.cy + hx * f.hw * f.u.y + hy * f.hh * f.v.y });
+const toLocal = (f, q) => { const dx = q.x - f.cx, dy = q.y - f.cy; return { x: dx * f.u.x + dy * f.u.y, y: dx * f.v.x + dy * f.v.y }; };
+const dot = (d, w) => d.x * w.x + d.y * w.y;
+function ptsBox(pts) {
+  const xs = pts.map(p => p.x), ys = pts.map(p => p.y), x = Math.min(...xs), y = Math.min(...ys);
+  return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+}
+const padBox = (b, p) => ({ x: b.x - p, y: b.y - p, w: b.w + 2 * p, h: b.h + 2 * p });
+
 const DRAW = {
   rect(ctx, a) {
+    const f = frame(a);
     ctx.strokeStyle = a.color;
     ctx.lineWidth = a.width;
     ctx.lineJoin = 'round';
-    ctx.strokeRect(Math.min(a.x1, a.x2), Math.min(a.y1, a.y2), Math.abs(a.x2 - a.x1), Math.abs(a.y2 - a.y1));
+    ctx.translate(f.cx, f.cy);
+    ctx.rotate(a.angle ?? 0);
+    ctx.strokeRect(-f.hw, -f.hh, 2 * f.hw, 2 * f.hh);
+  },
+  pen(ctx, a) {
+    const p = a.pts;
+    ctx.strokeStyle = a.color;
+    ctx.lineWidth = a.width;
+    ctx.lineCap = ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(p[0].x, p[0].y);
+    // Curves through segment midpoints: smooth, no overshoot
+    for (let i = 1; i < p.length - 1; i++) ctx.quadraticCurveTo(p[i].x, p[i].y, (p[i].x + p[i + 1].x) / 2, (p[i].y + p[i + 1].y) / 2);
+    ctx.lineTo(p.at(-1).x, p.at(-1).y);
+    ctx.stroke();
   },
   arrow(ctx, a) {
     const ang = Math.atan2(a.y2 - a.y1, a.x2 - a.x1), head = a.width * ARROW_HEAD_RATIO;
@@ -269,6 +310,8 @@ const DRAW = {
 function bbox(a) {
   if (a.type === TOOL.TEXT) return { x: a.x, y: a.y, w: a.w ?? 0, h: a.h ?? 0 };
   if (a.type === TOOL.STEP) return { x: a.x - a.r, y: a.y - a.r, w: 2 * a.r, h: 2 * a.r };
+  if (a.type === TOOL.PEN) return padBox(ptsBox(a.pts), a.width / 2);
+  if (a.type === TOOL.RECT && a.angle) return padBox(ptsBox(BOX_HANDLES.map(([hx, hy]) => local(frame(a), hx, hy))), a.width / 2);
   const p = a.width / 2 + (a.type === TOOL.ARROW ? a.width * 2 : 0);
   return { x: Math.min(a.x1, a.x2) - p, y: Math.min(a.y1, a.y2) - p, w: Math.abs(a.x2 - a.x1) + 2 * p, h: Math.abs(a.y2 - a.y1) + 2 * p };
 }
@@ -282,9 +325,14 @@ const segDist = (p, a) => {
 
 // Lines hit near the stroke, boxes near their border (so things inside stay clickable), the rest inside
 function hits(a, q, tol) {
-  if (a.type === TOOL.ARROW || a.type === TOOL.HIGHLIGHT) return segDist(q, a) <= tol + a.width / 2;
-  const b = bbox(a);
-  return inBox(q, b, tol) && !(a.type === TOOL.RECT && inBox(q, b, -(tol + a.width)));
+  const reach = tol + a.width / 2;
+  if (a.type === TOOL.ARROW || a.type === TOOL.HIGHLIGHT) return segDist(q, a) <= reach;
+  if (a.type === TOOL.PEN) return a.pts.some((p, i) => i && segDist(q, { x1: a.pts[i - 1].x, y1: a.pts[i - 1].y, x2: p.x, y2: p.y }) <= reach);
+  if (a.type === TOOL.RECT) {   // border only, in the box's own (rotated) frame
+    const f = frame(a), b = { x: -f.hw, y: -f.hh, w: 2 * f.hw, h: 2 * f.hh }, lq = toLocal(f, q);
+    return inBox(lq, b, reach) && !inBox(lq, b, -reach);
+  }
+  return inBox(q, bbox(a), tol);
 }
 
 // Topmost annotation under canvas point p
@@ -298,7 +346,93 @@ function hitTest(p) {
 }
 
 function moveAnn(a, dx, dy) {
-  if ('x1' in a) { a.x1 += dx; a.x2 += dx; a.y1 += dy; a.y2 += dy; } else { a.x += dx; a.y += dy; }
+  if (a.pts) a.pts.forEach(p => { p.x += dx; p.y += dy; });
+  else if ('x1' in a) { a.x1 += dx; a.x2 += dx; a.y1 += dy; a.y2 += dy; } else { a.x += dx; a.y += dy; }
+}
+
+// ================= HANDLES (resize / rotate the selection) =================
+const cssScale = () => canvas.getBoundingClientRect().width / canvas.width || 1;   // screen px per canvas px
+const boxCursor = (hx, hy) => !hx ? 'ns-resize' : !hy ? 'ew-resize' : hx * hy > 0 ? 'nwse-resize' : 'nesw-resize';
+
+// Handles of annotation a in cell c, canvas px: { kind, x, y, cursor, ... }
+function handlesOf(c, a) {
+  const H = (kind, q, cursor, extra) => ({ kind, cursor, ...toCanvasPt(c, q), ...extra });
+  switch (a.type) {
+    case TOOL.RECT: {
+      const f = frame(a), ctr = toCanvasPt(c, { x: f.cx, y: f.cy }), gap = ROTATE_GAP_PX / cssScale();
+      // Rotation knob off the top edge; bottom edge or inside the box when that would fall off the canvas (undrawable, ungrabbable)
+      const knob = (hy, out) => {
+        const stem = toCanvasPt(c, local(f, 0, hy)), len = Math.hypot(stem.x - ctr.x, stem.y - ctr.y) || 1;
+        return { kind: HANDLE.ROTATE, cursor: 'grab', stem, offset: -hy * Math.PI / 2,
+          x: stem.x + out * (stem.x - ctr.x) / len * gap, y: stem.y + out * (stem.y - ctr.y) / len * gap };
+      };
+      const onCanvas = k => k.x >= gap / 2 && k.y >= gap / 2 && k.x <= canvas.width - gap / 2 && k.y <= canvas.height - gap / 2;
+      return [
+        ...BOX_HANDLES.map(([hx, hy]) => H(HANDLE.BOX, local(f, hx, hy), boxCursor(hx, hy), { hx, hy })),
+        [knob(-1, 1), knob(1, 1), knob(-1, -1)].find(onCanvas) ?? knob(-1, -1),
+      ];
+    }
+    case TOOL.PEN: {
+      const b = ptsBox(a.pts);
+      return BOX_HANDLES.filter(([hx, hy]) => hx && hy)
+        .map(([hx, hy]) => H(HANDLE.BOX, { x: b.x + (hx + 1) / 2 * b.w, y: b.y + (hy + 1) / 2 * b.h }, boxCursor(hx, hy), { hx, hy }));
+    }
+    case TOOL.ARROW: case TOOL.HIGHLIGHT:
+      return [1, 2].map(end => H(HANDLE.END, { x: a[`x${end}`], y: a[`y${end}`] }, 'crosshair', { end }));
+    case TOOL.TEXT: return [H(HANDLE.SCALE, { x: a.x + (a.w ?? 0), y: a.y + (a.h ?? 0) }, 'nwse-resize')];
+    case TOOL.STEP: return [H(HANDLE.RADIUS, { x: a.x + a.r, y: a.y }, 'ew-resize')];
+  }
+  return [];
+}
+
+function handleAt(p) {
+  if (!selected) return null;
+  const c = cellOfItem(selected.it), tol = HANDLE_HIT_PX / cssScale();
+  return c && handlesOf(c, selected.a).find(h => Math.hypot(h.x - p.x, h.y - p.y) <= tol);
+}
+
+// Apply handle h dragged to q (source px) on a, starting from its original o; k = source→output scale
+function resize(a, o, h, q, k, e) {
+  switch (h.kind) {
+    case HANDLE.ROTATE: {
+      const f = frame(o), t = Math.atan2(q.y - f.cy, q.x - f.cx) + h.offset;   // knob's edge follows the pointer
+      const step = e.shiftKey ? ROTATE_SNAP : Math.PI / 2, snapped = Math.round(t / step) * step;
+      a.angle = e.shiftKey || Math.abs(t - snapped) < ROTATE_STICK ? snapped : t;
+      return;
+    }
+    case HANDLE.END: {
+      const other = h.end === 1 ? { x: o.x2, y: o.y2 } : { x: o.x1, y: o.y1 };
+      const p = o.type === TOOL.HIGHLIGHT ? straighten(other, q) : q;
+      a[`x${h.end}`] = p.x;
+      a[`y${h.end}`] = p.y;
+      return;
+    }
+    case HANDLE.SCALE:
+      a.size = Math.max(SIZE_RANGE.font[0] / k, o.size * Math.max((q.x - o.x) / o.w, (q.y - o.y) / o.h));
+      return;
+    case HANDLE.RADIUS:
+      a.r = Math.max(SIZE_RANGE.step[0] / k, Math.hypot(q.x - o.x, q.y - o.y));
+      return;
+    case HANDLE.BOX:
+      return o.type === TOOL.PEN ? scalePts(a, o, h, q) : resizeBox(a, o, h, q, MIN_BOX_PX / k);
+  }
+}
+
+// Box side/corner drag in the box's own frame; the opposite side/corner stays put (dragging past it flips)
+function resizeBox(a, o, { hx, hy }, q, min) {
+  const f = frame(o), A = local(f, -hx, -hy), d = { x: q.x - A.x, y: q.y - A.y };
+  const du = dot(d, f.u), dv = dot(d, f.v);
+  const w = hx ? Math.max(min, Math.abs(du)) : 2 * f.hw, h = hy ? Math.max(min, Math.abs(dv)) : 2 * f.hh;
+  const ou = hx ? Math.sign(du || hx) * w / 2 : 0, ov = hy ? Math.sign(dv || hy) * h / 2 : 0;
+  const cx = A.x + ou * f.u.x + ov * f.v.x, cy = A.y + ou * f.u.y + ov * f.v.y;
+  Object.assign(a, { x1: cx - w / 2, y1: cy - h / 2, x2: cx + w / 2, y2: cy + h / 2 });
+}
+
+// Freehand corner drag: scale points about the opposite corner
+function scalePts(a, o, { hx, hy }, q) {
+  const b = ptsBox(o.pts), ax = hx > 0 ? b.x : b.x + b.w, ay = hy > 0 ? b.y : b.y + b.h;
+  const sx = b.w ? (q.x - ax) / (hx * b.w) : 1, sy = b.h ? (q.y - ay) / (hy * b.h) : 1;
+  a.pts = o.pts.map(p => ({ x: ax + (p.x - ax) * sx, y: ay + (p.y - ay) * sy }));
 }
 
 // Apply current toolbar style to an annotation; sizes are output px converted by k (source→output scale)
@@ -475,26 +609,50 @@ function compose(ctx = canvas.getContext('2d'), overlay = OVERLAY.ON) {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   if (overlay === OVERLAY.OFF) return;
   if (selected) outlineSelection(ctx);
-  if (drag && drag.kind !== MOVE) {
+  if (drag && drag.kind !== MOVE && drag.kind !== RESIZE) {
     if (drag.kind === TOOL.CROP) cropPreview(ctx);
     else {
+      const shape = drag.kind === TOOL.PEN ? { pts: drag.pts } : { x1: drag.start.x, y1: drag.start.y, x2: drag.cur.x, y2: drag.cur.y };
       ctx.save();
-      DRAW[drag.kind](ctx, applyStyle({ type: drag.kind, x1: drag.start.x, y1: drag.start.y, x2: drag.cur.x, y2: drag.cur.y }, 1));
+      DRAW[drag.kind](ctx, applyStyle({ type: drag.kind, ...shape }, 1));
       ctx.restore();
     }
   }
 }
 
+// Dashed outline (rotated with a box) + handles; sizes in screen px so they look the same at any zoom
 function outlineSelection(ctx) {
-  const c = cellOfItem(selected.it);
+  const c = cellOfItem(selected.it), a = selected.a;
   if (!c) return;
-  const b = bbox(selected.a), p = toCanvasPt(c, b), q = toCanvasPt(c, { x: b.x + b.w, y: b.y + b.h });
-  const PAD = 4;
+  const s = cssScale(), hs = handlesOf(c, a);
   ctx.save();
-  ctx.setLineDash([5, 4]);
   ctx.strokeStyle = ACCENT;
-  ctx.lineWidth = 1.5;
-  ctx.strokeRect(Math.min(p.x, q.x) - PAD, Math.min(p.y, q.y) - PAD, Math.abs(q.x - p.x) + 2 * PAD, Math.abs(q.y - p.y) + 2 * PAD);
+  ctx.lineWidth = 1.5 / s;
+  ctx.setLineDash([5 / s, 4 / s]);
+  ctx.beginPath();
+  if (a.type === TOOL.RECT) hs.filter(h => h.kind === HANDLE.BOX && h.hx && h.hy).forEach(h => ctx.lineTo(h.x, h.y));
+  else {
+    const b = bbox(a), PAD = 4 / s;
+    const corners = [[b.x, b.y], [b.x + b.w, b.y], [b.x + b.w, b.y + b.h], [b.x, b.y + b.h]].map(([x, y]) => toCanvasPt(c, { x, y }));
+    const x = Math.min(...corners.map(p => p.x)) - PAD, y = Math.min(...corners.map(p => p.y)) - PAD;
+    ctx.rect(x, y, Math.max(...corners.map(p => p.x)) + PAD - x, Math.max(...corners.map(p => p.y)) + PAD - y);
+  }
+  ctx.closePath();
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = '#ffffff';
+  for (const h of hs) {
+    ctx.beginPath();
+    if (h.kind === HANDLE.ROTATE) {
+      ctx.moveTo(h.stem.x, h.stem.y);
+      ctx.lineTo(h.x, h.y);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(h.x, h.y, HANDLE_PX / s, 0, 2 * Math.PI);
+    } else ctx.rect(h.x - HANDLE_PX / s, h.y - HANDLE_PX / s, 2 * HANDLE_PX / s, 2 * HANDLE_PX / s);
+    ctx.fill();
+    ctx.stroke();
+  }
   ctx.restore();
 }
 
@@ -755,9 +913,13 @@ canvas.addEventListener('pointerdown', e => {
   commitText(TEXT_END.SAVE);
   if (document.activeElement !== document.body) document.activeElement?.blur();   // let tool shortcuts work
   canvas.setPointerCapture(e.pointerId);
-  const p = toCanvas(e), c = cellAt(p), hit = hitTest(p);
+  const p = toCanvas(e), c = cellAt(p), hit = hitTest(p), h = handleAt(p);
 
-  if (S.tool === TOOL.SELECT || grabs(hit)) {
+  if (h) {   // handles of the selection win over anything under them
+    const hc = cellOfItem(selected.it);
+    drag = { kind: RESIZE, h, c: hc, orig: structuredClone(selected.a), moved: false };
+    if (h.kind === HANDLE.ROTATE) canvas.style.cursor = 'grabbing';
+  } else if (S.tool === TOOL.SELECT || grabs(hit)) {
     const reopen = hit && hit.a === selected?.a && hit.a.type === TOOL.TEXT;
     selected = hit;
     if (hit) {
@@ -777,7 +939,7 @@ canvas.addEventListener('pointerdown', e => {
     addAnn(c, applyStyle({ type: TOOL.STEP, x: q.x, y: q.y, n: nextStep() }, c.k));
   } else {
     selected = null;   // drawing starts the next element
-    drag = { kind: S.tool, c, start: p, cur: p };
+    drag = { kind: S.tool, c, start: p, cur: p, pts: [p] };
   }
   syncUI();
   compose();
@@ -789,8 +951,17 @@ const grabs = hit => !!hit && S.tool !== TOOL.CROP && !(S.tool === TOOL.TEXT && 
 
 canvas.addEventListener('pointermove', e => {
   const p = toCanvas(e);
-  if (!drag) return canvas.toggleAttribute('data-hover', grabs(hitTest(p)));
-  if (drag.kind === MOVE) {
+  if (!drag) {
+    const h = handleAt(p);
+    canvas.style.cursor = h ? h.cursor : grabs(hitTest(p)) ? 'move' : '';   // '' = the tool's cursor
+    return;
+  }
+  if (drag.kind === RESIZE) {
+    if (!drag.moved) { pushUndo(); drag.moved = true; }
+    resize(selected.a, drag.orig, drag.h, toSource(drag.c, p), drag.c.k, e);
+  } else if (drag.kind === TOOL.PEN) {
+    if (Math.hypot(p.x - drag.cur.x, p.y - drag.cur.y) >= PEN_STEP_PX) drag.pts.push(drag.cur = p);
+  } else if (drag.kind === MOVE) {
     if (!drag.moved && Math.hypot(p.x - drag.start.x, p.y - drag.start.y) < MIN_DRAG_PX) return;
     if (!drag.moved) { pushUndo(); drag.moved = true; }
     const q = toSource(drag.c, p);
@@ -806,12 +977,20 @@ canvas.addEventListener('pointerup', () => {
   const d = drag;
   drag = null;
   if (!d) return;
+  if (d.kind === RESIZE) {
+    canvas.style.cursor = '';
+    if (!d.moved) return compose();
+    adoptStyle(selected.a, d.c.k);   // a resized text/step size becomes the toolbar size
+    return changed();
+  }
   if (d.kind === MOVE) {
     if (d.moved) changed();
     else if (d.reopen) openText(d.c, selected.a, false);
     return;
   }
-  if (Math.hypot(d.cur.x - d.start.x, d.cur.y - d.start.y) < MIN_DRAG_PX) return compose();
+  const far = q => Math.hypot(q.x - d.start.x, q.y - d.start.y) >= MIN_DRAG_PX;
+  if (!(d.kind === TOOL.PEN ? d.pts.some(far) : far(d.cur))) return compose();
+  if (d.kind === TOOL.PEN) return addAnn(d.c, applyStyle({ type: TOOL.PEN, pts: d.pts.map(q => toSource(d.c, q)) }, d.c.k));
   const a = toSource(d.c, d.start), b = toSource(d.c, d.cur);
   if (d.kind === TOOL.CROP) return cropItem(d.c.it, a, b);
   addAnn(d.c, applyStyle({ type: d.kind, x1: a.x, y1: a.y, x2: b.x, y2: b.y }, d.c.k));

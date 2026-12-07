@@ -164,6 +164,67 @@ try {
   await ed.run(`S.panels = 'shown'; setTool('arrow')`);
   out.readouts = await ed.run(`[...document.querySelectorAll('[data-info]')].map(n => n.dataset.info + ': ' + n.textContent)`);
 
+  // freehand pen: real drag → smooth path with several points, selected
+  await ed.run(`setTool('pen')`); boxes = await R();
+  await ed.dragTo(at(boxes[1], .1, .9), at(boxes[1], .5, .8));
+  out.pen = await ed.run(`(a => [a.type, a.pts.length, selected?.a === a])(items[1].anns.at(-1))`);
+
+  // handles: real drags on the selection's handles (screen position from handlesOf)
+  const handleXY = filter => ed.run(`(() => { const r = canvas.getBoundingClientRect(), s = r.width / canvas.width;
+    const h = handlesOf(cellOfItem(selected.it), selected.a).find(${filter}); return [r.left + h.x * s, r.top + h.y * s]; })()`);
+  const nudge = ([x, y], dx, dy) => [x + dx, y + dy];
+  const pick = (i, type) => ed.run(`setTool('select'); selected = { it: items[${i}], a: items[${i}].anns.find(a => a.type === '${type}') }; syncUI(); compose()`);
+  const rect = 'items[0].anns.find(a => a.type === "rect")';
+  await pick(0, 'rect');
+  const r0 = await ed.run(`(({ x1, y1, x2, y2 }) => ({ x1, y1, x2, y2 }))(${rect})`);
+  let hp = await handleXY(`h => h.hx === 1 && h.hy === 1`);
+  await ed.dragTo(hp, nudge(hp, 40, 30));
+  const r1 = await ed.run(`(({ x1, y1, x2, y2 }) => ({ x1, y1, x2, y2 }))(${rect})`);
+  out.resizeCorner = { anchorKept: Math.abs(r1.x1 - Math.min(r0.x1, r0.x2)) < 0.5 && Math.abs(r1.y1 - Math.min(r0.y1, r0.y2)) < 0.5,
+    grew: r1.x2 - r1.x1 > Math.abs(r0.x2 - r0.x1) && r1.y2 - r1.y1 > Math.abs(r0.y2 - r0.y1) };
+  hp = await handleXY(`h => h.hx === 0 && h.hy === 1`);   // bottom edge: height only
+  await ed.dragTo(hp, nudge(hp, 25, 20));
+  const r2 = await ed.run(`(({ x1, y1, x2, y2 }) => ({ x1, y1, x2, y2 }))(${rect})`);
+  out.resizeEdge = { widthSame: Math.abs((r2.x2 - r2.x1) - (r1.x2 - r1.x1)) < 0.5, taller: r2.y2 > r1.y2 };
+  // rotate: knob dragged to the right of center → 90° (sticks), then 45°-ish free
+  const ctr = await ed.run(`(() => { const r = canvas.getBoundingClientRect(), s = r.width / canvas.width, a = ${rect}, c = toCanvasPt(cellOfItem(items[0]), { x: (a.x1 + a.x2) / 2, y: (a.y1 + a.y2) / 2 }); return [r.left + c.x * s, r.top + c.y * s]; })()`);
+  hp = await handleXY(`h => h.kind === 'rotate'`);
+  await ed.dragTo(hp, nudge(ctr, 150, 1));
+  out.rotate90 = await ed.run(`+(${rect}.angle * 180 / Math.PI).toFixed(2)`);
+  hp = await handleXY(`h => h.kind === 'rotate'`);
+  await ed.dragTo(hp, nudge(ctr, 100, -100));
+  out.rotate45 = { angle: await ed.run(`+(${rect}.angle * 180 / Math.PI).toFixed(1)`), knobOnCanvas: await ed.run(`(h => h.x >= 0 && h.y >= 0 && h.x <= canvas.width && h.y <= canvas.height)(handlesOf(cellOfItem(items[0]), ${rect}).find(h => h.kind === 'rotate'))`) };
+  // resize the rotated box: opposite corner stays fixed in image space
+  const corner = (hx, hy) => `(f => local(f, ${hx}, ${hy}))(frame(${rect}))`;
+  const fixed0 = await ed.run(corner(-1, -1));
+  hp = await handleXY(`h => h.hx === 1 && h.hy === 1`);
+  await ed.dragTo(hp, nudge(hp, 30, 10));
+  const fixed1 = await ed.run(corner(-1, -1));
+  out.rotatedResizeAnchor = +Math.hypot(fixed1.x - fixed0.x, fixed1.y - fixed0.y).toFixed(3);
+  out.rotatedHit = await ed.run(`(() => { const a = ${rect}, f = frame(a), q = local(f, 1, 0); return [hits(a, q, 1), hits(a, { x: f.cx, y: f.cy }, 1)]; })()`);
+  // text scale handle, arrow end handle, step radius
+  await pick(0, 'text');
+  const size0 = await ed.run('items[0].anns.find(a => a.type === "text").size');
+  hp = await handleXY(`h => h.kind === 'scale'`);
+  await ed.dragTo(hp, nudge(hp, 60, 20));
+  out.textScale = +((await ed.run('items[0].anns.find(a => a.type === "text").size')) / size0).toFixed(2);
+  await pick(1, 'arrow');
+  const arr0 = await ed.run('(({ x1, y1, x2, y2 }) => ({ x1, y1, x2, y2 }))(selected.a)');
+  hp = await handleXY(`h => h.end === 2`);
+  await ed.dragTo(hp, nudge(hp, 30, 30));
+  const arr1 = await ed.run('(({ x1, y1, x2, y2 }) => ({ x1, y1, x2, y2 }))(selected.a)');
+  out.arrowEnd = { startKept: arr0.x1 === arr1.x1 && arr0.y1 === arr1.y1, endMoved: arr1.x2 > arr0.x2 };
+  await pick(1, 'step');
+  const rad0 = await ed.run('selected.a.r');
+  hp = await handleXY(`h => h.kind === 'radius'`);
+  await ed.dragTo(hp, nudge(hp, 15, 0));
+  out.stepRadius = (await ed.run('selected.a.r')) > rad0;
+  await ed.key('z', 'KeyZ', 90, 4);
+  out.undoResize = (await ed.run('selected?.a.r ?? items[1].anns.find(a => a.type === "step").r')) === rad0;
+  await pick(0, 'rect');
+  await sleep(150);
+  writeFileSync('e2e_ext_handles.png', Buffer.from((await ed.send('Page.captureScreenshot')).result.data, 'base64'));
+
   // PNG-8 via worker
   await ed.run(`window.__workers = 0; const W0 = Worker; window.Worker = class extends W0 { constructor(...a) { super(...a); window.__workers++; } }; S.format = 'png8'; update();`);
   out.png8 = await ed.run(`getBlob().then(async r => { const b = await createImageBitmap(r.blob); return { note: r.note, kb: Math.round(r.blob.size / 1024), dims: [b.width, b.height], canvas: [canvas.width, canvas.height], workers: window.__workers }; })`);

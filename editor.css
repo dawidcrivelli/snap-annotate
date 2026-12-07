@@ -458,7 +458,6 @@ body.focus .canvas-stage { padding: 8px; }
 #previewCanvas[data-cursor="text"] { cursor: text; }
 #previewCanvas[data-cursor="step"] { cursor: copy; }
 #previewCanvas:not([data-cursor="select"]):not([data-cursor="text"]):not([data-cursor="step"]) { cursor: crosshair; }
-#previewCanvas[data-hover] { cursor: move !important; }   /* over an annotation: any tool grabs it */
 
 .empty-placeholder kbd {
   font: 600 0.75rem ui-monospace, monospace;

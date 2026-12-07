@@ -19,12 +19,12 @@ The popup delay (none … 10 s) counts down on the toolbar badge before capturin
 Every capture is appended to the open editor tab. Paste (`⌘V`) and drop files there too.
 
 ## Edit
-`V` select/move · `C` crop · `T` text with background · `R` box · `A` arrow · `H` highlighter (straight only) · `N` numbered step
+`V` select/move · `C` crop · `T` text with background · `R` box · `A` arrow · `P` freehand · `H` highlighter (straight only) · `N` numbered step
 `[` `]` size · `F` focus (hide settings + image tray) · `Del` delete · `⌘Z` / `⌘⇧Z` undo/redo · `⌘C` copy · `⌘S` download
 
 Sizes are free (slider/number, S/M/L presets), per kind: line width, font, marker, step. Text color **A** (default) picks white or black against its background, or against the image when it has none.
 
-Any tool grabs an existing element under the pointer (move cursor): click to select and restyle, drag to move. A just-drawn element stays selected too.
+Any tool grabs an existing element under the pointer (move cursor): click to select and restyle, drag to move. A just-drawn element stays selected too. The selection has handles: box sides/corners, arrow and highlight ends, text corner (font size), step edge (radius), freehand corners (scale). Boxes also get a rotation knob (snaps to right angles; Shift = 15° steps).
 
 Annotations belong to the image they start on and follow it through reorder, rotate, crop and resize. Layout is linear (vertical/horizontal); a grid is only suggested when the strip gets long.
 
