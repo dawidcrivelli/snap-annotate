@@ -83,6 +83,8 @@ const canvas = $('previewCanvas'), base = document.createElement('canvas'), text
 const fmt = () => FORMATS[S.format];
 const parse = v => v !== '' && isFinite(v) ? Number(v) : v;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+// Output/file size readouts: compact one in the header, detailed one in the Output size panel
+const info = (key, html) => $$(`[data-info="${key}"]`).forEach(n => n.innerHTML = html);
 const save = () => { try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch {} };
 
 let toastTimer;
@@ -403,8 +405,9 @@ function render() {
   cancelEncode();
   if (!items.length) {
     cells = [];
-    $('dimsInfo').textContent = 'No images';
-    $('sizeInfo').textContent = '';
+    info('out', '');
+    info('detail', 'No images');
+    info('size', '');
     return;
   }
   const { cells: laid, W, H } = layout(), { f, capped } = scaleFactor(W, H);
@@ -430,8 +433,9 @@ function render() {
     ctx.restore();
   }
 
-  $('dimsInfo').innerHTML = `Source: ${Math.round(W)} × ${Math.round(H)} px → Output: <strong>${canvas.width} × ${canvas.height} px</strong> (${Math.round(f * 100)}%)`
-    + (capped ? ' — capped at browser canvas limit' : '');
+  info('out', `${canvas.width} × ${canvas.height} px`);
+  info('detail', `${Math.round(W)} × ${Math.round(H)} → <strong>${canvas.width} × ${canvas.height} px</strong> (${Math.round(f * 100)}%)`
+    + (capped ? '<br>capped at browser canvas limit' : ''));
   compose();
   scheduleEncode();
 }
@@ -554,11 +558,11 @@ function cancelEncode() {
 
 function scheduleEncode() {
   const gen = encodeGen;
-  $('sizeInfo').textContent = 'Estimating…';
+  info('size', 'estimating…');
   encodeTimer = setTimeout(() => getBlob().then(({ blob, note }) => {
     if (gen !== encodeGen) return;
     const kb = blob.size / 1024;
-    $('sizeInfo').textContent = `${kb >= 1024 ? `${(kb / 1024).toFixed(2)} MB` : `${Math.round(kb)} KB`}${note ? ` • ${note}` : ''}`;
+    info('size', `${kb >= 1024 ? `${(kb / 1024).toFixed(2)} MB` : `${Math.round(kb)} KB`}${note ? ` • ${note}` : ''}`);
   }), ENCODE_DEBOUNCE_MS);
 }
 
@@ -589,7 +593,7 @@ function png8Job(job) {
 async function encode() {
   const c = exportCanvas();
   if (!fmt().palette) return { blob: await toBlob(c, fmt().mime, S.quality / 100) };
-  $('sizeInfo').textContent = 'Reducing colors…';
+  info('size', 'reducing colors…');
   const { width: w, height: h } = c;
   const dither = S.dither ? DITHER.FLOYD_STEINBERG : DITHER.NONE;
   const r = await png8Job({ px: c.getContext('2d').getImageData(0, 0, w, h).data, w, h, colors: S.colors, dither });
@@ -749,6 +753,7 @@ canvas.addEventListener('pointerdown', e => {
   if (document.activeElement !== document.body) document.activeElement?.blur();   // let tool shortcuts work
   canvas.setPointerCapture(e.pointerId);
   const p = toCanvas(e), c = cellAt(p), hit = hitTest(p);
+  if (S.tool !== TOOL.SELECT) selected = null;   // drawing starts the next element
 
   if (S.tool === TOOL.SELECT) {
     const reopen = hit && hit.a === selected?.a && hit.a.type === TOOL.TEXT;
@@ -767,9 +772,7 @@ canvas.addEventListener('pointerdown', e => {
     }
   } else if (S.tool === TOOL.STEP) {
     const q = toSource(c, p);
-    pushUndo();
-    c.it.anns.push(applyStyle({ type: TOOL.STEP, x: q.x, y: q.y, n: nextStep() }, c.k));
-    changed();
+    addAnn(c, applyStyle({ type: TOOL.STEP, x: q.x, y: q.y, n: nextStep() }, c.k));
   } else {
     drag = { kind: S.tool, c, start: p, cur: p };
   }
@@ -804,10 +807,16 @@ canvas.addEventListener('pointerup', () => {
   if (Math.hypot(d.cur.x - d.start.x, d.cur.y - d.start.y) < MIN_DRAG_PX) return compose();
   const a = toSource(d.c, d.start), b = toSource(d.c, d.cur);
   if (d.kind === TOOL.CROP) return cropItem(d.c.it, a, b);
-  pushUndo();
-  d.c.it.anns.push(applyStyle({ type: d.kind, x1: a.x, y1: a.y, x2: b.x, y2: b.y }, d.c.k));
-  changed();
+  addAnn(d.c, applyStyle({ type: d.kind, x1: a.x, y1: a.y, x2: b.x, y2: b.y }, d.c.k));
 });
+
+// New annotation stays selected: a color/size click right after restyles it and the next ones
+function addAnn(c, a) {
+  pushUndo();
+  c.it.anns.push(a);
+  selected = { it: c.it, a };
+  changed();
+}
 
 // Crop (source px) = dragged rect ∩ current crop
 function cropItem(it, a, b) {

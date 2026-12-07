@@ -131,6 +131,16 @@ try {
   out.crop0 = await ed.run('items[0].crop');
   out.suggestion = await ed.run('suggestion');
 
+  // just-drawn element stays current: color + size clicks restyle it and the next one
+  await ed.run(`setTool('arrow')`); boxes = await R();
+  await ed.dragTo(at(boxes[1], .2, .2), at(boxes[1], .6, .4));
+  await ed.run(`document.querySelector('[data-color="#22c55e"]').click(); document.querySelector('[data-size="L"]').click()`);
+  const lastArrow = 'items[1].anns.at(-1)';
+  out.restyleNew = await ed.run(`[${lastArrow}.type, ${lastArrow}.color, Math.round(${lastArrow}.width * cellOfItem(items[1]).k), S.ink, S.sizes.stroke]`);
+  await ed.dragTo(at(boxes[1], .2, .5), at(boxes[1], .6, .6));
+  out.nextArrow = await ed.run(`[${lastArrow}.color, Math.round(${lastArrow}.width * cellOfItem(items[1]).k), items[1].anns.at(-2).color]`);
+  out.readouts = await ed.run(`[...document.querySelectorAll('[data-info]')].map(n => n.dataset.info + ': ' + n.textContent)`);
+
   // PNG-8 via worker
   await ed.run(`window.__workers = 0; const W0 = Worker; window.Worker = class extends W0 { constructor(...a) { super(...a); window.__workers++; } }; S.format = 'png8'; update();`);
   out.png8 = await ed.run(`getBlob().then(async r => { const b = await createImageBitmap(r.blob); return { note: r.note, kb: Math.round(r.blob.size / 1024), dims: [b.width, b.height], canvas: [canvas.width, canvas.height], workers: window.__workers }; })`);

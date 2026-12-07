@@ -12,6 +12,7 @@
     <div class="brand">
       <div class="brand-logo">✎</div>
       <h1>Snap &amp; Annotate</h1>
+      <div class="out-info" title="Output image size and file size"><strong data-info="out"></strong><span data-info="size"></span></div>
     </div>
     <div class="header-actions">
       <label class="delay-pick" title="Delay before a screen/window capture">⏱
@@ -152,6 +153,10 @@
           </div>
           <input type="range" id="scale" data-bind="scale" min="10" max="100" step="5" />
         </div>
+        <div class="result-box">
+          <div data-info="detail"></div>
+          <div>File: <strong data-info="size"></strong></div>
+        </div>
       </section>
 
       <section class="panel-card">
@@ -227,10 +232,6 @@
       <div class="thumbs-strip" id="thumbsBar" data-show="items"></div>
 
       <div class="preview-card">
-        <div class="preview-header">
-          <div class="dims-summary" id="dimsInfo"></div>
-          <div class="size-summary" id="sizeInfo"></div>
-        </div>
         <div class="canvas-stage" id="stage">
           <div class="empty-placeholder" id="emptyState" data-show="empty">
             <p><strong>Capture</strong> with the toolbar button (<kbd>⌥⇧V</kbd> visible, <kbd>⌥⇧R</kbd> region) or 🖥 above,<br />
