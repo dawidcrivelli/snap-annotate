@@ -67,7 +67,7 @@ const DEFAULTS = {
   resizeMode: 'maxLong', maxPx: 2500, scale: 100,
   gap: 0, pad: 0, bg: '#ffffff',
   tool: TOOL.ARROW, sizes: { ...SIZES.M }, ink: '#ef4444', textInk: AUTO, marker: '#fde047', textBg: '#ef4444',
-  zoom: 'fit', delay: 0, panels: PANELS.SHOWN,
+  zoom: 'fit', delay: 0, panels: PANELS.SHOWN, autoCopy: true,
 };
 
 const loadSettings = () => { try { return JSON.parse(localStorage.getItem(STORE_KEY)) ?? {}; } catch { return {}; } };
@@ -84,6 +84,7 @@ let editing = null;      // text being edited: { c, a, isNew }
 let suggestion = null;   // { cols, rows, aspect } when a grid would fit better
 let screenPrompt = false;
 let dragIndex = null;    // thumbnail being reordered
+let dirty = false;       // changed since the last copy/download: closing the tab asks first
 const undoStack = [], redoStack = [];
 
 const $ = id => document.getElementById(id);
@@ -464,10 +465,12 @@ function pushUndo() {
   undoStack.push(snapshot());
   if (undoStack.length > UNDO_LIMIT) undoStack.shift();
   redoStack.length = 0;
+  dirty = true;
 }
 function stepHistory(from, to) {
   commitText(TEXT_END.CANCEL);
   if (!from.length) return;
+  dirty = true;
   to.push(snapshot());
   items = from.pop();
   selected = null;
@@ -773,6 +776,7 @@ async function download() {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  dirty = false;
   toast(`Saved ${a.download}`);
 }
 
@@ -783,7 +787,14 @@ function copy() {
   if (!window.ClipboardItem || !navigator.clipboard?.write) return toast('This browser cannot copy images');
   const png = fmt().mime === 'image/png' ? getBlob().then(r => r.blob) : toBlob(exportCanvas(), 'image/png');
   navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
-    .then(() => toast('Copied to clipboard'), () => toast('Copy to clipboard failed'));
+    .then(() => { dirty = false; toast('Copied to clipboard'); }, () => toast('Copy to clipboard failed'));
+}
+
+// Captures land on the clipboard right away; the clipboard needs a focused page, so wait for focus if needed
+function autoCopy() {
+  if (!S.autoCopy) return;
+  if (document.hasFocus()) copy();
+  else addEventListener('focus', copy, { once: true });
 }
 
 // ================= IMAGES =================
@@ -809,6 +820,7 @@ async function addImages(entries) {   // [{ blob, name, crop? }]
     refresh();
   }
   toast(`Added ${ok.length} image${ok.length === 1 ? '' : 's'}${failed ? ` (${failed} could not be read)` : ''}`);
+  return ok.length;
 }
 
 const fileEntries = list => [...list].filter(f => f.type.startsWith('image/')).map(f => ({ blob: f, name: f.name }));
@@ -817,7 +829,7 @@ const fileEntries = list => [...list].filter(f => f.type.startsWith('image/')).m
 async function takeCaptures() {
   const caps = await chrome.runtime.sendMessage({ type: 'take-captures' }).catch(() => null);
   if (!caps?.length) return;
-  addImages(await Promise.all(caps.map(async c => ({ blob: await (await fetch(c.dataUrl)).blob(), name: c.name, crop: c.crop }))));
+  if (await addImages(await Promise.all(caps.map(async c => ({ blob: await (await fetch(c.dataUrl)).blob(), name: c.name, crop: c.crop }))))) autoCopy();
 }
 
 // Any window/screen via the share picker; the delay runs after picking so you can switch to the target
@@ -847,7 +859,7 @@ async function captureScreen() {
     c.width = frame.videoWidth ?? frame.width;
     c.height = frame.videoHeight ?? frame.height;
     c.getContext('2d').drawImage(frame, 0, 0);
-    await addImages([{ blob: await toBlob(c, 'image/png'), name: `${track.label || 'screen'}.png` }]);
+    if (await addImages([{ blob: await toBlob(c, 'image/png'), name: `${track.label || 'screen'}.png` }])) autoCopy();
   } finally {
     stream.getTracks().forEach(t => t.stop());
     document.title = TITLE;
@@ -1175,6 +1187,8 @@ window.addEventListener('storage', e => {
   if (e.key === STORE_KEY) { Object.assign(S, loadSettings()); syncUI(); }
 });
 window.addEventListener('resize', () => commitText(TEXT_END.SAVE));
+// Unsaved work (incl. text being typed): Chrome shows its "Leave site?" dialog
+window.addEventListener('beforeunload', e => { if (items.length && (dirty || editing)) e.preventDefault(); });
 
 $('btnAdd').onclick = $('emptyState').onclick = () => $('fileInput').click();
 $('fileInput').onchange = e => { addImages(fileEntries(e.target.files)); e.target.value = ''; };

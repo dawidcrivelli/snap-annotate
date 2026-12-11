@@ -65,6 +65,10 @@ try {
   for (let i = 0; i < 50 && (await ed.run('items.length')) < 2; i++) await sleep(200);
   out.afterRegion = await ed.run('items.map(i => i.crop)');
   out.vp = await page.run('[innerWidth, innerHeight, devicePixelRatio]');
+  // captures are auto-copied: clipboard holds the result, nothing to lose on close
+  const leaveBlocked = `(e => (dispatchEvent(e), e.defaultPrevented))(new Event('beforeunload', { cancelable: true }))`;
+  for (let i = 0; i < 25 && (await ed.run('dirty')); i++) await sleep(200);
+  out.autoCopy = { clean: !(await ed.run('dirty')), leaveBlocked: await ed.run(leaveBlocked) };
 
   // 3) annotate in the editor with real input
   const R = async () => ed.run(`(() => { const r = canvas.getBoundingClientRect(); return cells.map(c => { const [x, y, w, h] = c.box, s = r.width / canvas.width; return [r.left + x * s, r.top + y * s, w * s, h * s]; }); })()`);
@@ -78,6 +82,7 @@ try {
   await ed.send('Input.insertText', { text: 'Hello there' });
   await ed.key('Enter', 'Enter', 13, 0, '\r');
   out.textSelectedAfterTyping = await ed.run('selected?.a.type');
+  out.leaveAfterEdits = await ed.run(leaveBlocked);
   await ed.run(`document.querySelector('[data-color="#3b82f6"]').click()`);
   out.textColorAfterSwatch = await ed.run('items[0].anns.find(a => a.type === "text")?.color');
 
@@ -227,6 +232,9 @@ try {
 
   // PNG-8 via worker
   await ed.run(`window.__workers = 0; const W0 = Worker; window.Worker = class extends W0 { constructor(...a) { super(...a); window.__workers++; } }; S.format = 'png8'; update();`);
+  await ed.send('Page.setDownloadBehavior', { behavior: 'deny' });   // keep ~/Downloads clean
+  await ed.run('download()');
+  out.leaveAfterDownload = await ed.run(leaveBlocked);
   out.png8 = await ed.run(`getBlob().then(async r => { const b = await createImageBitmap(r.blob); return { note: r.note, kb: Math.round(r.blob.size / 1024), dims: [b.width, b.height], canvas: [canvas.width, canvas.height], workers: window.__workers }; })`);
   await ed.run(`S.format = 'png'; update(); setTool('select')`);
   await sleep(500);

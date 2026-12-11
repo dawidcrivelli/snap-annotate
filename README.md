@@ -16,7 +16,9 @@ Personal Chrome extension: capture, stack, annotate, export. Runs fully offline.
 
 The popup delay (none … 10 s) counts down on the toolbar badge before capturing; for screen/window it runs after you pick, so you can switch to the target app. Keyboard shortcuts capture immediately.
 
-Every capture is appended to the open editor tab. Paste (`⌘V`) and drop files there too.
+Every capture is appended to the open editor tab and copied to the clipboard (turn off: Export format → Copy on capture). Paste (`⌘V`) and drop files there too.
+
+Closing the editor with changes not yet copied or downloaded asks first.
 
 ## Edit
 `V` select/move · `C` crop · `T` text with background · `R` box · `A` arrow · `P` freehand · `H` highlighter (straight only) · `N` numbered step
