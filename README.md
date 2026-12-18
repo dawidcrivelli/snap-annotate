@@ -13,12 +13,20 @@ Personal Chrome extension: capture, stack, annotate, export. Runs fully offline.
 | Popup → Visible tab / `⌥⇧V` | What's on screen in the current tab |
 | Popup → Select region / `⌥⇧R` | Freezes the tab, drag a rectangle (click = whole view, Esc = cancel) |
 | Popup or editor → 🖥 Screen / window | Any app window or screen via Chrome's share picker |
+| Popup or editor → ⏺ Record | MP4 video of a window or screen |
 
 The popup delay (none … 10 s) counts down on the toolbar badge before capturing; for screen/window it runs after you pick, so you can switch to the target app. Keyboard shortcuts capture immediately.
 
 Every capture is appended to the open editor tab and copied to the clipboard (turn off: Export format → Copy on capture). Paste (`⌘V`) and drop files there too.
 
 Closing the editor with changes not yet copied or downloaded asks first.
+
+## Video
+Quality preset (sidebar → Video recording) caps resolution, frame rate and bitrate: 720p 15 fps 1 Mbit/s, 1080p 30 fps 2.5 Mbit/s, native 30 fps 6 Mbit/s. Audio: system audio when shared in the picker, plus the microphone if ticked, mixed into one AAC track.
+
+Stop with the editor's ⏹ button, the popup (⏹ Stop recording; the toolbar badge shows REC) or Chrome's "Stop sharing". The editor then shows the clip: scrub, **Start here** / **End here** to trim, **Save MP4**. A trimmed clip is re-encoded in real time (as long as the kept span).
+
+On macOS, if the Window tab only offers "Choose a window" (system picker), set `chrome://flags` → ScreenCaptureKit picker to Disabled.
 
 ## Edit
 `V` select/move · `C` crop · `T` text with background · `R` box · `A` arrow · `P` freehand · `H` highlighter (straight only) · `N` numbered step
@@ -34,5 +42,6 @@ Annotations belong to the image they start on and follow it through reorder, rot
 - `background.js`: capture, delay badge, region picker, hand-off to the editor
 - `popup.*`: delay and capture mode
 - `editor.*`: stacking, annotation, export
+- `video.js`: screen recording, trim, MP4 export
 - `png8.js`: palette PNG encoder (runs in a Worker)
 - `tests/e2e_ext.mjs`: loads the extension in headless Chrome, drives captures and tools (`cd tests && node e2e_ext.mjs`)

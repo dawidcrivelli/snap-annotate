@@ -26,6 +26,7 @@
       </label>
       <button id="btnPanels" type="button" title="Hide layout settings and image tray to edit with more room (F)">⛶ Focus</button>
       <button id="btnScreen" type="button" title="Capture any window or screen">🖥 Screen / window</button>
+      <button id="btnRecord" type="button" title="Record a window or screen to MP4 (stop here, from the toolbar button, or with Chrome's Stop sharing)">⏺ Record</button>
       <button id="btnAdd" type="button">+ Add images</button>
       <button id="btnNew" type="button" class="btn-danger" data-need="items" title="Remove all images (undoable)">New</button>
       <button id="btnUndo" type="button" title="Undo (Ctrl/⌘+Z)">↶</button>
@@ -190,6 +191,18 @@
           </div>
         </div>
       </section>
+
+      <section class="panel-card">
+        <div class="panel-title">5. Video recording</div>
+        <div class="control-row">
+          <label for="videoQuality" title="Resolution cap, frame rate and bitrate while recording">Quality</label>
+          <select id="videoQuality" data-bind="videoQuality"></select>
+        </div>
+        <div class="control-row">
+          <label for="mic" title="System audio: turn on audio sharing in the picker">Microphone</label>
+          <input type="checkbox" id="mic" data-bind="mic" />
+        </div>
+      </section>
     </aside>
 
     <main class="workspace">
@@ -235,6 +248,17 @@
       <div class="thumbs-strip" id="thumbsBar" data-show="items"></div>
 
       <div class="preview-card">
+        <div class="clip-panel hidden" id="clipPanel">
+          <video id="clipVideo" controls></video>
+          <div class="clip-bar">
+            <button type="button" id="btnClipStart" title="Trim: start at the current frame">⇤ Start here</button>
+            <button type="button" id="btnClipEnd" title="Trim: end at the current frame">End here ⇥</button>
+            <button type="button" id="btnClipReset" title="Keep the whole recording">Reset</button>
+            <span class="clip-info" id="clipInfo"></span>
+            <button type="button" id="btnClipDiscard" class="btn-danger">Discard</button>
+            <button type="button" id="btnClipSave" class="btn-primary" title="Download (a trimmed clip is re-encoded in real time first)">Save MP4</button>
+          </div>
+        </div>
         <div class="canvas-stage" id="stage">
           <div class="empty-placeholder" id="emptyState" data-show="empty">
             <p><strong>Capture</strong> with the toolbar button (<kbd>⌥⇧V</kbd> visible, <kbd>⌥⇧R</kbd> region) or 🖥 above,<br />
@@ -253,5 +277,6 @@
 
   <script src="png8.js"></script>
   <script src="editor.js"></script>
+  <script src="video.js"></script>
 </body>
 </html>

@@ -26,6 +26,8 @@ const LONG_ASPECT = 2.5;      // linear stacks longer than this (long:short) get
 const GRID_MIN_ITEMS = 3;
 const GRAB_TIMEOUT_MS = 1500;
 const MAX_SCREEN_PX = 8192;   // desktop capture otherwise defaults below native resolution
+const SCREENSHOT_CAP = { height: MAX_SCREEN_PX, fps: 30 };
+const SOUND = { OFF: 'off', ON: 'on' };
 const ARROW_HEAD_ANGLE = 0.45;   // radians off the shaft
 const ARROW_HEAD_RATIO = 4;      // head length / stroke width
 const LINE_HEIGHT = 1.25;
@@ -68,7 +70,7 @@ const DEFAULTS = {
   resizeMode: 'maxLong', maxPx: 2500, scale: 100,
   gap: 0, pad: 0, bg: '#ffffff',
   tool: TOOL.ARROW, sizes: { ...SIZES.M }, ink: '#ef4444', textInk: AUTO, marker: '#fde047', textBg: '#ef4444',
-  zoom: 'fit', delay: 0, panels: PANELS.SHOWN, autoCopy: true,
+  zoom: 'fit', delay: 0, panels: PANELS.SHOWN, autoCopy: true, videoQuality: 'med', mic: false,
 };
 
 const loadSettings = () => { try { return JSON.parse(localStorage.getItem(STORE_KEY)) ?? {}; } catch { return {}; } };
@@ -93,6 +95,7 @@ const canvas = $('previewCanvas'), base = document.createElement('canvas'), text
 const fmt = () => FORMATS[S.format];
 const parse = v => v !== '' && isFinite(v) ? Number(v) : v;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const fileSize = bytes => bytes >= 1024 ** 2 ? `${(bytes / 1024 ** 2).toFixed(2)} MB` : `${Math.round(bytes / 1024)} KB`;
 // Output/file size readouts: compact one in the header, detailed one in the Output size panel
 const info = (key, html) => $$(`[data-info="${key}"]`).forEach(n => n.innerHTML = html);
 const save = () => { try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch {} };
@@ -723,8 +726,7 @@ function scheduleEncode() {
   info('size', 'estimating…');
   encodeTimer = setTimeout(() => getBlob().then(({ blob, note }) => {
     if (gen !== encodeGen) return;
-    const kb = blob.size / 1024;
-    info('size', `${kb >= 1024 ? `${(kb / 1024).toFixed(2)} MB` : `${Math.round(kb)} KB`}${note ? ` • ${note}` : ''}`);
+    info('size', `${fileSize(blob.size)}${note ? ` • ${note}` : ''}`);
   }), ENCODE_DEBOUNCE_MS);
 }
 
@@ -762,20 +764,24 @@ async function encode() {
   return { blob: r.blob, note: `${r.colors} colors, ${r.depth}-bit${r.lossless ? ', lossless' : ''}` };
 }
 
-async function download() {
-  if (!items.length) return;
-  commitText(TEXT_END.SAVE);
-  const { blob } = await getBlob();
+// Download as <prefix>_2026-12-18_143005.<ext>
+function saveAs(blob, prefix, ext) {
   const d = new Date(), p = n => String(n).padStart(2, '0');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `screenshot_${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.${fmt().ext}`;
+  a.download = `${prefix}_${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.${ext}`;
   document.body.append(a);
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  dirty = false;
   toast(`Saved ${a.download}`);
+}
+
+async function download() {
+  if (!items.length) return;
+  commitText(TEXT_END.SAVE);
+  saveAs((await getBlob()).blob, 'screenshot', fmt().ext);
+  dirty = false;
 }
 
 // Clipboard takes PNG only; a promise keeps the user gesture valid while encoding
@@ -830,12 +836,36 @@ async function takeCaptures() {
   if (await addImages(await Promise.all(caps.map(async c => ({ blob: await (await fetch(c.dataUrl)).blob(), name: c.name, crop: c.crop }))))) autoCopy();
 }
 
-// Share picker: the extension's needs no click in this tab (popup → Screen / window opens it directly)
-const pickStream = () => EXT
-  ? new Promise((ok, fail) => chrome.desktopCapture.chooseDesktopMedia(['screen', 'window'], id => id
-    ? ok(navigator.mediaDevices.getUserMedia({ video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: id, maxWidth: MAX_SCREEN_PX, maxHeight: MAX_SCREEN_PX } } }))
-    : fail()))
-  : navigator.mediaDevices.getDisplayMedia({ video: true, audio: false, selfBrowserSurface: 'exclude' });
+// Share picker: the extension's needs no click in this tab (popup → Screen / window opens it directly).
+// cap: { height, fps } limits (scaled down, aspect kept); SOUND.ON adds system audio where the source has it
+function pickStream(cap = SCREENSHOT_CAP, sound = SOUND.OFF) {
+  if (!EXT) return navigator.mediaDevices.getDisplayMedia({ video: { height: { max: cap.height }, frameRate: cap.fps }, audio: sound === SOUND.ON, selfBrowserSurface: 'exclude' });
+  const sources = sound === SOUND.ON ? ['screen', 'window', 'audio'] : ['screen', 'window'];
+  return new Promise((ok, fail) => chrome.desktopCapture.chooseDesktopMedia(sources, (id, opts) => {
+    if (!id) return fail();
+    const src = { chromeMediaSource: 'desktop', chromeMediaSourceId: id };
+    ok(navigator.mediaDevices.getUserMedia({
+      video: { mandatory: { ...src, maxWidth: MAX_SCREEN_PX, maxHeight: cap.height, maxFrameRate: cap.fps } },
+      audio: !!opts?.canRequestAudioTrack && { mandatory: src },
+    }));
+  }));
+}
+
+const badge = (text, color = ACCENT) => EXT && Promise.all([chrome.action.setBadgeBackgroundColor({ color }), chrome.action.setBadgeText({ text })]);
+
+// Delay before a screen capture / recording starts, counted down on the tab title and toolbar badge
+async function countdown() {
+  for (let s = S.delay; s > 0; s--) {
+    document.title = `${s}… ${TITLE}`;
+    badge(String(s));
+    await sleep(1000);
+  }
+  document.title = TITLE;
+  badge('');
+}
+
+// Back to the editor after capturing another window
+const focusEditor = () => EXT && chrome.tabs.getCurrent(t => { chrome.tabs.update(t.id, { active: true }); chrome.windows.update(t.windowId, { focused: true }); });
 
 // Any window/screen; the delay runs after picking so you can switch to the target
 async function captureScreen() {
@@ -850,11 +880,7 @@ async function captureScreen() {
   video.muted = true;
   try {
     await video.play();
-    for (let s = S.delay; s > 0; s--) {
-      document.title = `${s}… ${TITLE}`;
-      if (EXT) chrome.action.setBadgeText({ text: String(s) });
-      await sleep(1000);
-    }
+    await countdown();
     // grabFrame works in background tabs; fall back to the live <video> if no frame arrives
     const timeout = sleep(GRAB_TIMEOUT_MS).then(() => { throw new Error('no frame'); });
     const frame = await Promise.race([new ImageCapture(track).grabFrame(), timeout]).catch(() => video);
@@ -865,11 +891,7 @@ async function captureScreen() {
     if (await addImages([{ blob: await toBlob(c, 'image/png'), name: `${track.label || 'screen'}.png` }])) autoCopy();
   } finally {
     stream.getTracks().forEach(t => t.stop());
-    document.title = TITLE;
-    if (EXT) {
-      chrome.action.setBadgeText({ text: '' });
-      chrome.tabs.getCurrent(t => { chrome.tabs.update(t.id, { active: true }); chrome.windows.update(t.windowId, { focused: true }); });
-    }
+    focusEditor();
   }
 }
 
@@ -1205,12 +1227,15 @@ $('btnDelete').onclick = deleteSelected;
 $('btnPanels').onclick = togglePanels;
 $('btnSuggest').onclick = () => { Object.assign(S, { mode: 'grid', gridCols: suggestion.cols }); update(); };
 
+// Requests from the popup / service worker: a message type, or the URL hash when they open the editor
+const REMOTE = { 'captures-ready': takeCaptures, 'capture-screen': captureScreen };
 if (EXT) {
-  chrome.runtime.onMessage.addListener(m => {
-    if (m.type === 'captures-ready') takeCaptures();
-    else if (m.type === 'capture-screen') captureScreen();
+  chrome.runtime.onMessage.addListener(m => REMOTE[m.type]?.());
+  addEventListener('DOMContentLoaded', () => {   // after video.js adds its requests
+    const request = REMOTE[location.hash.slice(1)];
+    history.replaceState(null, '', location.pathname);
+    request?.();
   });
-  if (location.hash === '#screen') { history.replaceState(null, '', location.pathname); captureScreen(); }
   takeCaptures();
 }
 render();

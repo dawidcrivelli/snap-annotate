@@ -241,15 +241,35 @@ try {
   writeFileSync('e2e_ext_editor.png', Buffer.from((await ed.send('Page.captureScreenshot')).result.data, 'base64'));
 
   // popup → Screen / window: the picker opens straight away (no second click in the editor).
-  // Headless can't answer the real picker: stub it with a 320x200 canvas stream
+  // Headless can't answer the real picker: stub it with a 320x200 canvas (changing color) + a tone as system audio
   await ed.run(`(() => { const c = Object.assign(document.createElement('canvas'), { width: 320, height: 200 }), g = c.getContext('2d');
-    setInterval(() => { g.fillStyle = '#f0f'; g.fillRect(0, 0, 320, 200); }, 50);
-    chrome.desktopCapture.chooseDesktopMedia = (sources, cb) => cb('stub');
-    navigator.mediaDevices.getUserMedia = async () => c.captureStream(); })()`);
+    let n = 0; setInterval(() => { g.fillStyle = \`hsl(\${n++ * 7} 80% 50%)\`; g.fillRect(0, 0, 320, 200); }, 33);
+    chrome.desktopCapture.chooseDesktopMedia = (sources, cb) => cb('stub', { canRequestAudioTrack: sources.includes('audio') });
+    navigator.mediaDevices.getUserMedia = async () => { const ac = new AudioContext(), o = ac.createOscillator(), d = ac.createMediaStreamDestination();
+      o.connect(d); o.start(); return new MediaStream([...c.captureStream(30).getVideoTracks(), ...d.stream.getAudioTracks()]); }; })()`);
   const nScreen = await ed.run('items.length');
   await sw.run(`openEditor({ type: 'capture-screen' })`);
   for (let i = 0; i < 25 && (await ed.run('items.length')) === nScreen; i++) await sleep(200);
   out.screen = await ed.run('[items.length - ' + nScreen + ', items.at(-1).img.naturalWidth, items.at(-1).img.naturalHeight]');
+
+  // record ~2 s, stop from the service worker (as the popup does), then trim 0.5–1.5 s
+  await ed.run('S.delay = 0');
+  await sw.run(`openEditor({ type: 'record-video' })`);
+  await sleep(2200);
+  out.recBadge = await sw.run('chrome.action.getBadgeText({})');
+  await sw.run(`openEditor({ type: 'stop-recording' })`);
+  for (let i = 0; i < 25 && !(await ed.run('!!clip')); i++) await sleep(200);
+  await sleep(500);
+  const durationOf = blob => `(async b => { const v = Object.assign(document.createElement('video'), { src: URL.createObjectURL(b), muted: true });
+    await new Promise(r => v.onloadedmetadata = r); if (!isFinite(v.duration)) { v.currentTime = 1e9; await new Promise(r => v.ondurationchange = r); }
+    return [v.videoWidth, v.videoHeight, +v.duration.toFixed(2)]; })(${blob})`;
+  out.clip = await ed.run(`(async () => ({ type: clip.blob.type, aac: (await clip.blob.text()).includes('mp4a'), kb: Math.round(clip.blob.size / 1024), secs: +clip.secs.toFixed(2),
+    shown: !$('clipPanel').classList.contains('hidden'), ready: clipVideo.readyState, badgeAfter: await chrome.action.getBadgeText({}), media: await ${durationOf('clip.blob')} }))()`);
+  await ed.run("$('videoQuality').scrollIntoView()");
+  writeFileSync('e2e_ext_clip.png', Buffer.from((await ed.send('Page.captureScreenshot')).result.data, 'base64'));
+  await ed.run('clip.from = 0.5; clip.to = 1.5');
+  out.trimmed = await ed.run(`saveClip().then(async b => [...await ${durationOf('b')}, (await b.text()).includes('mp4a')])`);
+  await ed.run('closeClip()');
 
   // popup renders with shortcuts
   await sw.run(`chrome.tabs.create({ url: 'popup.html' })`);
