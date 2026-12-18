@@ -55,6 +55,7 @@ try {
   const ed = await connect(await waitTarget(t => t.url.startsWith(`chrome-extension://${extId}/editor.html`)));
   for (let i = 0; i < 50 && !(await ed.run('typeof items !== "undefined" && items.length').catch(() => 0)); i++) await sleep(200);
   out.afterVisible = await ed.run('items.map(i => [i.img.naturalWidth, i.img.naturalHeight, i.crop])');
+  out.panelsAfterCapture = await ed.run('S.panels');   // a capture opens in focus (edit) mode
 
   // 2) region capture: overlay on the test page, real drag, crop arrives as fractions
   await sw.run(`chrome.tabs.update(${ids[0]}, { active: true })`); await sleep(300);
@@ -117,7 +118,9 @@ try {
   await ed.run(`setTool('arrow')`);
   out.arrowKind = await ed.run(`[$('sizeLabel').textContent, $('sizeRange').max, S.sizes.stroke]`);
 
-  // focus mode hides sidebar and tray, canvas grows
+  // opening the editor shows the panels (tiling); focus mode hides sidebar and tray, canvas grows
+  await sw.run(`openEditor({ type: 'editor' })`); await sleep(200);
+  out.panelsOnOpen = await ed.run('S.panels');
   const cw = 'Math.round(canvas.getBoundingClientRect().width)';
   const w0 = await ed.run(cw);
   await ed.key('f', 'KeyF', 70, 0, 'f');
@@ -273,6 +276,12 @@ try {
   await sw.run(`openEditor({ type: 'capture-screen' })`);   // a new image switches back to image mode
   for (let i = 0; i < 25 && (await ed.run('document.body.dataset.media')) !== 'image'; i++) await sleep(200);
   out.backToImage = await ed.run(`[document.body.dataset.media, getComputedStyle($('clipPanel')).display, getComputedStyle($$('.toolbar')[0]).display]`);
+  out.panelsAfterScreen = await ed.run('S.panels');
+  // pasting an image shows the panels (tiling)
+  await ed.run(`(async () => { const dt = new DataTransfer(); dt.items.add(new File([await toBlob(canvas, 'image/png')], 'p.png', { type: 'image/png' }));
+    dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true })); })()`);
+  await sleep(500);
+  out.panelsAfterPaste = await ed.run('S.panels');
 
   // popup renders with shortcuts
   await sw.run(`chrome.tabs.create({ url: 'popup.html' })`);

@@ -812,7 +812,8 @@ function fracCrop(img, f) {
   return w >= W && h >= H ? null : { x, y, w, h };
 }
 
-async function addImages(entries) {   // [{ blob, name, crop? }]
+// entries: [{ blob, name, crop? }]; panels: captures open in focus (edit) mode, added files with the panels (tiling)
+async function addImages(entries, panels = PANELS.SHOWN) {
   if (!entries.length) return;
   const loaded = await Promise.all(entries.map(({ blob, name, crop }) => new Promise(res => {
     const url = URL.createObjectURL(blob), img = new Image();
@@ -824,7 +825,7 @@ async function addImages(entries) {   // [{ blob, name, crop? }]
   if (ok.length) {
     pushUndo();
     items.push(...ok);
-    S.media = MEDIA.IMAGE;
+    Object.assign(S, { media: MEDIA.IMAGE, panels });
     save();
     refresh();
   }
@@ -838,7 +839,7 @@ const fileEntries = list => [...list].filter(f => f.type.startsWith('image/')).m
 async function takeCaptures() {
   const caps = await chrome.runtime.sendMessage({ type: 'take-captures' }).catch(() => null);
   if (!caps?.length) return;
-  if (await addImages(await Promise.all(caps.map(async c => ({ blob: await (await fetch(c.dataUrl)).blob(), name: c.name, crop: c.crop }))))) autoCopy();
+  if (await addImages(await Promise.all(caps.map(async c => ({ blob: await (await fetch(c.dataUrl)).blob(), name: c.name, crop: c.crop }))), PANELS.HIDDEN)) autoCopy();
 }
 
 // Share picker: the extension's needs no click in this tab (popup → Screen / window opens it directly).
@@ -893,7 +894,7 @@ async function captureScreen() {
     c.width = frame.videoWidth ?? frame.width;
     c.height = frame.videoHeight ?? frame.height;
     c.getContext('2d').drawImage(frame, 0, 0);
-    if (await addImages([{ blob: await toBlob(c, 'image/png'), name: `${track.label || 'screen'}.png` }])) autoCopy();
+    if (await addImages([{ blob: await toBlob(c, 'image/png'), name: `${track.label || 'screen'}.png` }], PANELS.HIDDEN)) autoCopy();
   } finally {
     stream.getTracks().forEach(t => t.stop());
     focusEditor();
@@ -1233,7 +1234,9 @@ $('btnPanels').onclick = togglePanels;
 $('btnSuggest').onclick = () => { Object.assign(S, { mode: 'grid', gridCols: suggestion.cols }); update(); };
 
 // Requests from the popup / service worker: a message type, or the URL hash when they open the editor
-const REMOTE = { 'captures-ready': takeCaptures, 'capture-screen': captureScreen };
+const showTiling = () => { Object.assign(S, { media: MEDIA.IMAGE, panels: PANELS.SHOWN }); update(); };
+const REMOTE = { 'captures-ready': takeCaptures, 'capture-screen': captureScreen, editor: showTiling };
+Object.assign(S, { media: MEDIA.IMAGE, panels: PANELS.SHOWN });   // a fresh editor tiles; captures or a recording switch from here
 if (EXT) {
   chrome.runtime.onMessage.addListener(m => REMOTE[m.type]?.());
   addEventListener('DOMContentLoaded', () => {   // after video.js adds its requests

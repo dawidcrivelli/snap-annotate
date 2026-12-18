@@ -19,6 +19,8 @@ The popup delay (none … 10 s) counts down on the toolbar badge before capturin
 
 Every capture is appended to the open editor tab and copied to the clipboard (turn off: Export format → Copy on capture). Paste (`⌘V`) and drop files there too.
 
+Captures open in focus (edit) mode; opening the editor, pasting, dropping or adding files shows the panels (tiling).
+
 Closing the editor with changes not yet copied or downloaded asks first.
 
 ## Video
