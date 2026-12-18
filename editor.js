@@ -38,6 +38,7 @@ const ACCENT = '#38bdf8';
 const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
 const PALETTE = ['#ef4444', '#f97316', '#fde047', '#22c55e', '#3b82f6', '#a855f7', '#111827', '#ffffff'];
 const NO_BG = 'none';
+const FILL = { BOX: 'box', NONE: 'none' };   // text: on a colored box (swatches pick the box) or bare (swatches pick the text)
 const AUTO = 'auto';             // text color: black or white, whichever reads best on what's behind it
 const BACKDROP_SAMPLE = 8;       // px side of the downscaled patch averaged for AUTO text without a background
 const SIZES = {   // presets, output px
@@ -70,7 +71,7 @@ const DEFAULTS = {
   format: 'png', quality: 90, colors: 256, dither: true,
   resizeMode: 'maxLong', maxPx: 2500, scale: 100,
   gap: 0, pad: 0, bg: '#ffffff',
-  tool: TOOL.ARROW, sizes: { ...SIZES.M }, ink: '#ef4444', textInk: AUTO, marker: '#fde047', textBg: '#ef4444',
+  tool: TOOL.ARROW, sizes: { ...SIZES.M }, ink: '#ef4444', textInk: AUTO, marker: '#fde047', textBg: '#ef4444', textFill: FILL.BOX,
   zoom: 'fit', delay: 0, panels: PANELS.SHOWN, autoCopy: true, videoQuality: 'med', mic: false, media: MEDIA.IMAGE,
 };
 
@@ -78,6 +79,7 @@ const loadSettings = () => { try { return JSON.parse(localStorage.getItem(STORE_
 const S = { ...DEFAULTS, ...loadSettings() };
 if (!FORMATS[S.format]) S.format = DEFAULTS.format;
 if (!Object.values(MEDIA).includes(S.media)) S.media = DEFAULTS.media;
+if (S.textBg === NO_BG) Object.assign(S, { textBg: DEFAULTS.textBg, textFill: FILL.NONE });   // pre-FILL setting
 S.sizes = { ...DEFAULTS.sizes, ...S.sizes };
 delete S.size;   // pre-slider S/M/L setting
 
@@ -449,7 +451,7 @@ const sizeProp = type => type === TOOL.TEXT ? 'size' : type === TOOL.STEP ? 'r' 
 
 function applyStyle(a, k, props = ALL_PROPS) {
   if (props.includes(PROP.COLOR)) a.color = S[colorKeyOf(a.type)];
-  if (props.includes(PROP.BG) && a.type === TOOL.TEXT) a.bg = S.textBg;
+  if (props.includes(PROP.BG) && a.type === TOOL.TEXT) a.bg = S.textFill === FILL.BOX ? S.textBg : NO_BG;
   if (props.includes(PROP.SIZE)) a[sizeProp(a.type)] = S.sizes[sizeKindOf(a.type)] / k;
   return a;
 }
@@ -457,7 +459,7 @@ function applyStyle(a, k, props = ALL_PROPS) {
 // Toolbar takes over a selected annotation's style, so tweaks start from what it has
 function adoptStyle(a, k) {
   S[colorKeyOf(a.type)] = a.color;
-  if (a.type === TOOL.TEXT) S.textBg = a.bg;
+  if (a.type === TOOL.TEXT) Object.assign(S, a.bg === NO_BG ? { textFill: FILL.NONE } : { textFill: FILL.BOX, textBg: a.bg });
   S.sizes[sizeKindOf(a.type)] = Math.round(a[sizeProp(a.type)] * k);
 }
 
@@ -499,6 +501,9 @@ const SHOW = {
 };
 
 const colorKey = () => colorKeyOf(activeType());
+// What the swatch row colors: the box of boxed text, otherwise the tool's color
+const swatchTarget = () => activeType() === TOOL.TEXT && S.textFill === FILL.BOX ? ['textBg', PROP.BG] : [colorKey(), PROP.COLOR];
+const textInk = () => S.textInk === AUTO ? contrast(S.textBg) : S.textInk;
 const sizeKind = () => sizeKindOf(activeType());
 
 // Reflect settings into all controls (skip the focused input so typing isn't overwritten)
@@ -521,19 +526,23 @@ function syncUI() {
   $('sizeRange').value = size;
   if (document.activeElement !== $('sizeNum')) $('sizeNum').value = size;
   $('sizeLabel').textContent = SIZE_LABEL[kind];
-  $$('[data-color]').forEach(b => b.classList.toggle('active', b.dataset.color === S[colorKey()]));
-  $$('[data-textbg]').forEach(b => b.classList.toggle('active', b.dataset.textbg === S.textBg));
+  const [swatchKey] = swatchTarget(), textFill = activeType() === TOOL.TEXT ? S.textFill : null;
+  $$('[data-color]').forEach(b => b.classList.toggle('active', b.dataset.color === S[swatchKey]));
+  $$('[data-textink]').forEach(b => b.classList.toggle('active', b.dataset.textink === S.textInk));
   $$('[data-need=items]').forEach(b => b.disabled = !items.length);
-  $$('[data-need=text]').forEach(b => b.disabled = activeType() !== TOOL.TEXT);
-  $('btnTextBg').classList.toggle('checker', S.textBg === NO_BG);
-  $('btnTextBg').style.backgroundColor = S.textBg === NO_BG ? '' : S.textBg;
-  $('btnTextBg').style.color = S.textBg === NO_BG ? '' : contrast(S.textBg);
+  $$('[data-need=text]').forEach(b => b.disabled = !textFill);
+  $$('[data-need=textbox]').forEach(b => b.disabled = textFill !== FILL.BOX);
+  $$('[data-need=textplain]').forEach(b => b.disabled = textFill !== FILL.NONE);
+  const boxed = S.textFill === FILL.BOX;
+  $('btnTextBox').classList.toggle('active', boxed);
+  $('btnTextBox').title = boxed ? 'Text on a box: colors pick the box (click for bare text)' : 'Bare text: colors pick the text (click for a box)';
+  Object.assign($('btnTextInk').style, { backgroundColor: S.textBg, color: textInk() });
+  if (S.textInk !== AUTO) $('textInkPicker').value = S.textInk;
   $('btnDelete').disabled = !selected;   // always present: a toggling button would reflow the toolbar and move the canvas
-  if (S[colorKey()] !== AUTO) $('inkPicker').value = S[colorKey()];
+  if (S[swatchKey] !== AUTO) $('inkPicker').value = S[swatchKey];
   document.body.classList.toggle('focus', S.panels === PANELS.HIDDEN);
   document.body.dataset.media = S.media;
   $('btnPanels').textContent = S.panels === PANELS.HIDDEN ? '☰ Panels' : '⛶ Focus';
-  if (S.textBg !== NO_BG) $('bgPicker').value = S.textBg;
   $('btnUndo').disabled = !undoStack.length;
   $('btnRedo').disabled = !redoStack.length;
   $('autoResolved').textContent = effectiveMode() === 'horizontal' ? 'Horizontal (N×1, portraits)' : 'Vertical (1×N)';
@@ -1073,6 +1082,7 @@ function setStyle(key, value, prop) {
   S[key] = value;
   restyle(prop);
 }
+const setSwatch = color => { const [key, prop] = swatchTarget(); setStyle(key, color, prop); };
 
 // Size of the active tool / selection, clamped to its range; a slider drag records one undo step
 function setSize(value, undo = UNDO.PUSH) {
@@ -1099,25 +1109,22 @@ function deleteSelected() {
   changed();
 }
 
-function buildSwatches(group, attr, extra = []) {
-  group.prepend(...[...PALETTE, ...extra].map(color => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = color === NO_BG ? 'swatch checker' : 'swatch';
-    b.dataset[attr] = color;
-    b.title = color === NO_BG ? 'No background' : color;
-    if (color !== NO_BG) b.style.backgroundColor = color;
+function buildSwatches(group, attr) {
+  group.prepend(...PALETTE.map(color => {
+    const b = Object.assign(document.createElement('button'), { type: 'button', className: 'swatch', title: color });
+    b.dataset[attr] = b.style.backgroundColor = color;
     return b;
   }));
 }
 buildSwatches($('inkSwatches'), 'color');
-buildSwatches($('bgSwatches'), 'textbg', [NO_BG]);
-$('btnTextBg').onclick = () => $('bgSwatches').classList.toggle('hidden');
-document.addEventListener('pointerdown', e => { if (!e.target.closest('.popover-host')) $('bgSwatches').classList.add('hidden'); });
+buildSwatches($('inkPopover'), 'textink');
+$('btnTextInk').onclick = () => $('inkPopover').classList.toggle('hidden');
+$('btnTextBox').onclick = () => setStyle('textFill', S.textFill === FILL.BOX ? FILL.NONE : FILL.BOX, PROP.BG);
+document.addEventListener('pointerdown', e => { if (!e.target.closest('.popover-host')) $('inkPopover').classList.add('hidden'); });
 
 // ================= EVENTS =================
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-set], [data-tool], [data-size], [data-color], [data-textbg]');
+  const t = e.target.closest('[data-set], [data-tool], [data-size], [data-color], [data-textink]');
   if (!t) return;
   const ds = t.dataset;
   if (ds.set) {
@@ -1126,10 +1133,10 @@ document.addEventListener('click', e => {
     update();
   } else if (ds.tool) setTool(ds.tool);
   else if (ds.size) setSize(SIZES[ds.size][sizeKind()]);
-  else if (ds.color) setStyle(colorKey(), ds.color, PROP.COLOR);
+  else if (ds.color) setSwatch(ds.color);
   else {
-    setStyle('textBg', ds.textbg, PROP.BG);
-    $('bgSwatches').classList.add('hidden');
+    setStyle('textInk', ds.textink, PROP.COLOR);
+    $('inkPopover').classList.add('hidden');
   }
 });
 let sliding = false;   // undo once per slider drag
@@ -1143,8 +1150,8 @@ const togglePanels = () => {
   save();
   syncUI();
 };
-$('inkPicker').addEventListener('change', e => setStyle(colorKey(), e.target.value, PROP.COLOR));
-$('bgPicker').addEventListener('change', e => setStyle('textBg', e.target.value, PROP.BG));
+$('inkPicker').addEventListener('change', e => setSwatch(e.target.value));
+$('textInkPicker').addEventListener('change', e => setStyle('textInk', e.target.value, PROP.COLOR));
 
 $$('[data-bind]').forEach(c => c.addEventListener('input', () => {
   if (c.value === '') return;

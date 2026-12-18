@@ -36,7 +36,9 @@ On macOS, if the Window tab only offers "Choose a window" (system picker), set `
 `V` select/move · `C` crop · `T` text with background · `R` box · `A` arrow · `P` freehand · `H` highlighter (straight only) · `N` numbered step
 `[` `]` size · `F` focus (hide settings + image tray) · `Del` delete · `⌘Z` / `⌘⇧Z` undo/redo · `⌘C` copy · `⌘S` download
 
-Sizes are free (slider/number, S/M/L presets), per kind: line width, font, marker, step. Text color **A** (default) picks white or black against its background, or against the image when it has none.
+Sizes are free (slider/number, S/M/L presets), per kind: line width, font, marker, step.
+
+Text has two modes (box toggle next to the colors). **On a box** (default): the colors pick the box; the text is **A** (white or black, whichever reads best), or another color from the **A** popover. **Bare**: the colors pick the text; **A** reads against the image.
 
 Any tool grabs an existing element under the pointer (move cursor): click to select and restyle, drag to move. A just-drawn element stays selected too. The selection has handles: box sides/corners, arrow and highlight ends, text corner (font size), step edge (radius), freehand corners (scale). Boxes also get a rotation knob (snaps to right angles; Shift = 15° steps).
 

@@ -84,21 +84,30 @@ try {
   await ed.key('Enter', 'Enter', 13, 0, '\r');
   out.textSelectedAfterTyping = await ed.run('selected?.a.type');
   out.leaveAfterEdits = await ed.run(leaveBlocked);
-  await ed.run(`document.querySelector('[data-color="#3b82f6"]').click()`);
-  out.textColorAfterSwatch = await ed.run('items[0].anns.find(a => a.type === "text")?.color');
-
-  // auto text color: white on red/black, black on yellow/white; image backdrop when no box
-  await ed.run(`document.querySelector('[data-color="auto"]').click()`);
+  // text with a box (default): swatches pick the box, the text stays auto (black on yellow)
+  const txt = `(a => [a.bg, a.color, inkOf(a)])(items[0].anns.find(a => a.type === 'text'))`;
+  const swatch = (attr, c) => ed.run(`document.querySelector('[data-${attr}="${c}"]').click()`);
+  await swatch('color', '#fde047');
+  out.textBox = { swatch: await ed.run(txt), autoOff: await ed.run(`document.querySelector('[data-color="auto"]').disabled`) };
+  // text color popover (box only): opens, applies, closes
+  const popOpen = `!$('inkPopover').classList.contains('hidden')`;
+  await ed.run(`$('btnTextInk').click()`);
+  out.textBox.opened = await ed.run(popOpen);
+  await sleep(300);   // button colors transition
+  out.textBox.inkBtn = await ed.run(`(s => [s.backgroundColor, s.color])(getComputedStyle($('btnTextInk')))`);
+  writeFileSync('e2e_ext_text.png', Buffer.from((await ed.send('Page.captureScreenshot')).result.data, 'base64'));
+  await swatch('textink', '#3b82f6');
+  Object.assign(out.textBox, { ink: await ed.run(txt), closed: !(await ed.run(popOpen)) });
+  await ed.run(`$('btnTextInk').click()`); await swatch('textink', 'auto');
+  // box off: swatches pick the text color; box on again restores its color
+  await ed.run(`$('btnTextBox').click()`);
+  await swatch('color', '#ef4444');
+  out.textPlain = { swatch: await ed.run(txt), inkBtnOff: await ed.run(`$('btnTextInk').disabled`) };
+  await swatch('color', 'auto');
+  await ed.run(`$('btnTextBox').click()`);
+  out.textPlain.boxBack = await ed.run(txt);
+  await swatch('color', '#ef4444');
   out.autoInk = await ed.run(`['#ef4444', '#111827', '#fde047', '#ffffff'].map(bg => inkOf({ color: 'auto', bg }))`);
-  out.autoInkStored = await ed.run('items[0].anns.find(a => a.type === "text")?.color');
-
-  // text background popover: opens, applies to the selected text, closes
-  const popOpen = `!$('bgSwatches').classList.contains('hidden')`;
-  await ed.run(`$('btnTextBg').click()`);
-  out.bgPopover = { opened: await ed.run(popOpen) };
-  await ed.run(`document.querySelector('[data-textbg="#fde047"]').click()`);
-  Object.assign(out.bgPopover, { bg: await ed.run('items[0].anns.find(a => a.type === "text").bg'), closed: !(await ed.run(popOpen)) });
-  await ed.run(`document.querySelector('[data-textbg="#ef4444"]').click()`);
   out.autoInkBackdrop = await ed.run(`(() => {
     const mk = fill => { const c = document.createElement('canvas'); c.width = c.height = 40; const x = c.getContext('2d'); x.fillStyle = fill; x.fillRect(0, 0, 40, 40); return { img: c }; };
     const a = { type: 'text', color: 'auto', bg: 'none', x: 5, y: 5, w: 20, h: 10 };
@@ -131,7 +140,8 @@ try {
   out.unfocus = await ed.run(`getComputedStyle(document.querySelector('.sidebar')).display`);
   out.anns = await ed.run('items.map(i => i.anns.map(a => a.type === "highlight" ? [a.type, Math.abs(a.y1 - a.y2) < 1e-6] : a.type === "step" ? [a.type, a.n] : a.type === "text" ? [a.type, a.text] : [a.type]))');
 
-  // select + move arrow, delete, undo
+  // select + move arrow, delete, undo (panels are back: the canvas moved)
+  boxes = await R();
   await ed.run(`setTool('select')`);
   const before = await ed.run('JSON.stringify(items[0].anns[0])');
   await ed.dragTo(at(boxes[0], .35, .35), at(boxes[0], .45, .35));

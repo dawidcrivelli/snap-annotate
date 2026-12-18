@@ -431,7 +431,7 @@ body[data-media="video"] [data-media="image"], body[data-media="image"] [data-me
 .tool-label { font-size: 0.75rem; color: var(--text-muted); margin-right: 2px; min-width: 3.2em; }
 .toolbar .size-range { width: 110px; margin: 0; }
 .toolbar .size-num { width: 58px; padding: 4px 6px; }
-.swatch-bg { width: 34px; font-size: 0.7rem; font-weight: 800; }
+.swatch-ink { font-weight: 800; font-size: 0.85rem; }
 .popover-host { position: relative; }
 .popover {
   position: absolute;

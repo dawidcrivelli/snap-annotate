@@ -224,14 +224,16 @@
           <button type="button" class="tool-btn" data-tool="step" title="Numbered step (N)" aria-label="Step"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><text x="12" y="16.3" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor" stroke="none">1</text></svg></button>
         </div>
         <div class="tool-group" id="inkSwatches">
-          <button type="button" class="swatch swatch-auto" data-color="auto" data-need="text" title="Text: auto white or black, whichever reads best">A</button>
+          <button type="button" class="swatch swatch-auto" data-color="auto" data-need="textplain" title="Bare text: white or black, whichever reads best on the image">A</button>
           <input type="color" id="inkPicker" class="color-input" title="Custom color" />
         </div>
-        <!-- Text background in a popover: the toolbar keeps its width (no reflow, canvas stays put) -->
+        <!-- Text: box on/off, and the text color on the box in a popover (the toolbar keeps its width: no reflow) -->
         <div class="tool-group popover-host">
-          <button type="button" id="btnTextBg" class="swatch swatch-bg" data-need="text" title="Text background">bg</button>
-          <div class="popover hidden" id="bgSwatches">
-            <input type="color" id="bgPicker" class="color-input" title="Custom text background" />
+          <button type="button" id="btnTextBox" class="tool-btn" data-need="text" aria-label="Text box"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" fill="currentColor" opacity=".35"/><path d="M8 9h8M12 9v7"/></svg></button>
+          <button type="button" id="btnTextInk" class="swatch swatch-ink" data-need="textbox" title="Text color on the box (default A: white or black, whichever reads best)">A</button>
+          <div class="popover hidden" id="inkPopover">
+            <button type="button" class="swatch swatch-auto" data-textink="auto" title="White or black, whichever reads best on the box">A</button>
+            <input type="color" id="textInkPicker" class="color-input" title="Custom text color" />
           </div>
         </div>
         <div class="tool-group" title="Size in output px ([ and ] to adjust)">
