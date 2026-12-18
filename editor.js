@@ -25,6 +25,7 @@ const HANDLE = { BOX: 'box', ROTATE: 'rotate', END: 'end', SCALE: 'scale', RADIU
 const LONG_ASPECT = 2.5;      // linear stacks longer than this (long:short) get a grid suggestion
 const GRID_MIN_ITEMS = 3;
 const GRAB_TIMEOUT_MS = 1500;
+const MAX_SCREEN_PX = 8192;   // desktop capture otherwise defaults below native resolution
 const ARROW_HEAD_ANGLE = 0.45;   // radians off the shaft
 const ARROW_HEAD_RATIO = 4;      // head length / stroke width
 const LINE_HEIGHT = 1.25;
@@ -82,7 +83,6 @@ let selected = null;     // { it, a }
 let drag = null;         // { kind: MOVE | tool, c, start, cur, ... }
 let editing = null;      // text being edited: { c, a, isNew }
 let suggestion = null;   // { cols, rows, aspect } when a grid would fit better
-let screenPrompt = false;
 let dragIndex = null;    // thumbnail being reordered
 let dirty = false;       // changed since the last copy/download: closing the tab asks first
 const undoStack = [], redoStack = [];
@@ -491,7 +491,6 @@ const SHOW = {
   noAlpha: () => S.bg === 'transparent' && !fmt().alpha,
   items: () => items.length > 0,
   empty: () => !items.length,
-  screenPrompt: () => screenPrompt,
 };
 
 const colorKey = () => colorKeyOf(activeType());
@@ -533,7 +532,6 @@ function syncUI() {
   $('btnRedo').disabled = !redoStack.length;
   $('autoResolved').textContent = effectiveMode() === 'horizontal' ? 'Horizontal (N×1, portraits)' : 'Vertical (1×N)';
   if (suggestion) $('suggestText').textContent = `Long strip (1:${suggestion.aspect.toFixed(1)}). A ${suggestion.cols}×${suggestion.rows} grid would fit better.`;
-  $('promptDelay').textContent = S.delay ? `${S.delay} s` : 'none';
   $('stage').classList.toggle('actual', S.zoom === 'actual');
   canvas.dataset.cursor = S.tool;   // not data-tool: that would make canvas clicks act as tool buttons
 }
@@ -832,13 +830,18 @@ async function takeCaptures() {
   if (await addImages(await Promise.all(caps.map(async c => ({ blob: await (await fetch(c.dataUrl)).blob(), name: c.name, crop: c.crop }))))) autoCopy();
 }
 
-// Any window/screen via the share picker; the delay runs after picking so you can switch to the target
+// Share picker: the extension's needs no click in this tab (popup → Screen / window opens it directly)
+const pickStream = () => EXT
+  ? new Promise((ok, fail) => chrome.desktopCapture.chooseDesktopMedia(['screen', 'window'], id => id
+    ? ok(navigator.mediaDevices.getUserMedia({ video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: id, maxWidth: MAX_SCREEN_PX, maxHeight: MAX_SCREEN_PX } } }))
+    : fail()))
+  : navigator.mediaDevices.getDisplayMedia({ video: true, audio: false, selfBrowserSurface: 'exclude' });
+
+// Any window/screen; the delay runs after picking so you can switch to the target
 async function captureScreen() {
-  screenPrompt = false;
-  syncUI();
   let stream;
   try {
-    stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false, selfBrowserSurface: 'exclude' });
+    stream = await pickStream();
   } catch {
     return toast('Screen capture cancelled');
   }
@@ -1192,7 +1195,7 @@ window.addEventListener('beforeunload', e => { if (items.length && (dirty || edi
 
 $('btnAdd').onclick = $('emptyState').onclick = () => $('fileInput').click();
 $('fileInput').onchange = e => { addImages(fileEntries(e.target.files)); e.target.value = ''; };
-$('btnScreen').onclick = $('btnScreenPrompt').onclick = captureScreen;
+$('btnScreen').onclick = captureScreen;
 $('btnNew').onclick = () => { pushUndo(); items = []; selected = null; refresh(); toast('Cleared (Ctrl/⌘+Z to undo)'); };
 $('btnUndo').onclick = undo;
 $('btnRedo').onclick = redo;
@@ -1205,9 +1208,9 @@ $('btnSuggest').onclick = () => { Object.assign(S, { mode: 'grid', gridCols: sug
 if (EXT) {
   chrome.runtime.onMessage.addListener(m => {
     if (m.type === 'captures-ready') takeCaptures();
-    else if (m.type === 'prompt-screen') { screenPrompt = true; syncUI(); }
+    else if (m.type === 'capture-screen') captureScreen();
   });
-  screenPrompt = location.hash === '#screen';
+  if (location.hash === '#screen') { history.replaceState(null, '', location.pathname); captureScreen(); }
   takeCaptures();
 }
 render();

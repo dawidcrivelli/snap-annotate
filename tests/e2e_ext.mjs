@@ -8,7 +8,7 @@ const PORT = 9334, HTTP = 8765;
 const http = spawn('python3', ['-m', 'http.server', String(HTTP), '--bind', '127.0.0.1'], { cwd: new URL('.', import.meta.url).pathname, stdio: 'ignore' });
 // Branded Chrome ignores --load-extension: load via CDP Extensions.loadUnpacked over the debugging pipe (fd 3 in, fd 4 out)
 const chrome = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${PORT}`, '--remote-debugging-pipe', '--enable-unsafe-extension-debugging',
-  `--user-data-dir=${mkdtempSync(tmpdir() + '/e2e-ext-')}`, '--window-size=1400,900', `http://127.0.0.1:${HTTP}/testpage.html`],
+  `--user-data-dir=${mkdtempSync(tmpdir() + '/e2e-ext-')}`, '--window-size=1400,900', '--auto-select-desktop-capture-source=Entire screen',`http://127.0.0.1:${HTTP}/testpage.html`],
   { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
 const loaded = await new Promise(res => {
   let buf = '';
@@ -239,6 +239,17 @@ try {
   await ed.run(`S.format = 'png'; update(); setTool('select')`);
   await sleep(500);
   writeFileSync('e2e_ext_editor.png', Buffer.from((await ed.send('Page.captureScreenshot')).result.data, 'base64'));
+
+  // popup → Screen / window: the picker opens straight away (no second click in the editor).
+  // Headless can't answer the real picker: stub it with a 320x200 canvas stream
+  await ed.run(`(() => { const c = Object.assign(document.createElement('canvas'), { width: 320, height: 200 }), g = c.getContext('2d');
+    setInterval(() => { g.fillStyle = '#f0f'; g.fillRect(0, 0, 320, 200); }, 50);
+    chrome.desktopCapture.chooseDesktopMedia = (sources, cb) => cb('stub');
+    navigator.mediaDevices.getUserMedia = async () => c.captureStream(); })()`);
+  const nScreen = await ed.run('items.length');
+  await sw.run(`openEditor({ type: 'capture-screen' })`);
+  for (let i = 0; i < 25 && (await ed.run('items.length')) === nScreen; i++) await sleep(200);
+  out.screen = await ed.run('[items.length - ' + nScreen + ', items.at(-1).img.naturalWidth, items.at(-1).img.naturalHeight]');
 
   // popup renders with shortcuts
   await sw.run(`chrome.tabs.create({ url: 'popup.html' })`);

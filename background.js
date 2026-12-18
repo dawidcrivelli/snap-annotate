@@ -46,7 +46,7 @@ async function openEditor(message, hash = '') {
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg.type === 'capture') capture(msg.mode, msg.delay, msg.windowId);
-  else if (msg.type === 'open-editor') openEditor({ type: msg.screen ? 'prompt-screen' : 'noop' }, msg.screen ? '#screen' : '');
+  else if (msg.type === 'open-editor') openEditor({ type: msg.screen ? 'capture-screen' : 'noop' }, msg.screen ? '#screen' : '');
   else if (msg.type === 'take-captures') reply(pending.splice(0));
 });
 

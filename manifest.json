@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "description": "Capture a tab, region or any window (with delay), stack several images, annotate with text, boxes, arrows, highlights and numbered steps.",
   "minimum_chrome_version": "116",
-  "permissions": ["activeTab", "scripting", "clipboardWrite"],
+  "permissions": ["activeTab", "scripting", "clipboardWrite", "desktopCapture"],
   "host_permissions": ["<all_urls>"],
   "background": { "service_worker": "background.js" },
   "action": {
