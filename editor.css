@@ -376,8 +376,13 @@ body.focus .out-info strong { color: var(--text-muted); }
 
 .empty-placeholder { color: var(--text-muted); font-size: 0.9rem; text-align: center; padding: 20px; }
 
-/* Recording preview replaces the canvas until saved or discarded */
-.preview-card:has(> .clip-panel:not(.hidden)) > .canvas-stage { display: none; }
+/* Image / video mode: each shows only its own controls */
+body[data-media="video"] [data-media="image"], body[data-media="image"] [data-media="video"] { display: none !important; }
+.clip-panel.empty > :not(.empty-placeholder), .clip-panel:not(.empty) > .empty-placeholder { display: none; }
+.clip-panel.empty { justify-content: center; }
+.seg { display: inline-flex; }
+.seg button:first-child { border-radius: var(--radius-md) 0 0 var(--radius-md); }
+.seg button:last-child { border-radius: 0 var(--radius-md) var(--radius-md) 0; margin-left: -1px; }
 .clip-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding: 14px; }
 .clip-panel video { flex: 1; min-height: 0; width: 100%; background: #000; border-radius: 4px; }
 .clip-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

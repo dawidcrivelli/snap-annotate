@@ -43,6 +43,8 @@ function mixAudio(tracks) {
 
 async function startRecording() {
   if (recorder) return;
+  S.media = MEDIA.VIDEO;
+  update();
   const q = VIDEO_QUALITY[S.videoQuality];
   const mic = S.mic ? await navigator.mediaDevices.getUserMedia({ audio: true }).catch(() => (toast('Microphone blocked: recording without it'), null)) : null;
   let screen;
@@ -89,7 +91,7 @@ function closeClip() {
 }
 
 function syncClip() {
-  $('clipPanel').classList.toggle('hidden', !clip);
+  $('clipPanel').classList.toggle('empty', !clip);
   if (!clip) return;
   const { from, to, secs, blob } = clip;
   $('clipInfo').textContent = `${clock(from)} – ${clock(to)} · ${clock(to - from)} · ~${fileSize(blob.size * (to - from) / secs)}`;

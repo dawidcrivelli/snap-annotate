@@ -264,12 +264,15 @@ try {
     await new Promise(r => v.onloadedmetadata = r); if (!isFinite(v.duration)) { v.currentTime = 1e9; await new Promise(r => v.ondurationchange = r); }
     return [v.videoWidth, v.videoHeight, +v.duration.toFixed(2)]; })(${blob})`;
   out.clip = await ed.run(`(async () => ({ type: clip.blob.type, aac: (await clip.blob.text()).includes('mp4a'), kb: Math.round(clip.blob.size / 1024), secs: +clip.secs.toFixed(2),
-    shown: !$('clipPanel').classList.contains('hidden'), ready: clipVideo.readyState, badgeAfter: await chrome.action.getBadgeText({}), media: await ${durationOf('clip.blob')} }))()`);
+    shown: !$('clipPanel').classList.contains('empty'), media: document.body.dataset.media, toolbarHidden: getComputedStyle($$('.toolbar')[0]).display === 'none', ready: clipVideo.readyState, badgeAfter: await chrome.action.getBadgeText({}), media: await ${durationOf('clip.blob')} }))()`);
   await ed.run("$('videoQuality').scrollIntoView()");
   writeFileSync('e2e_ext_clip.png', Buffer.from((await ed.send('Page.captureScreenshot')).result.data, 'base64'));
   await ed.run('clip.from = 0.5; clip.to = 1.5');
   out.trimmed = await ed.run(`saveClip().then(async b => [...await ${durationOf('b')}, (await b.text()).includes('mp4a')])`);
   await ed.run('closeClip()');
+  await sw.run(`openEditor({ type: 'capture-screen' })`);   // a new image switches back to image mode
+  for (let i = 0; i < 25 && (await ed.run('document.body.dataset.media')) !== 'image'; i++) await sleep(200);
+  out.backToImage = await ed.run(`[document.body.dataset.media, getComputedStyle($('clipPanel')).display, getComputedStyle($$('.toolbar')[0]).display]`);
 
   // popup renders with shortcuts
   await sw.run(`chrome.tabs.create({ url: 'popup.html' })`);

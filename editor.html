@@ -12,10 +12,14 @@
     <div class="brand">
       <div class="brand-logo">✎</div>
       <h1>Snap &amp; Annotate</h1>
-      <div class="out-info" title="Output image size and file size"><strong data-info="out"></strong><span data-info="size"></span></div>
+      <div class="out-info" data-media="image" title="Output image size and file size"><strong data-info="out"></strong><span data-info="size"></span></div>
     </div>
     <div class="header-actions">
-      <label class="delay-pick" title="Delay before a screen/window capture">⏱
+      <div class="seg" title="Images: capture, stack, annotate • Video: record, trim">
+        <button type="button" data-set="media=image">📷 Image</button>
+        <button type="button" data-set="media=video">🎬 Video</button>
+      </div>
+      <label class="delay-pick" title="Delay before a screen/window capture or recording">⏱
         <select data-bind="delay">
           <option value="0">No delay</option>
           <option value="1">1 s</option>
@@ -24,22 +28,22 @@
           <option value="10">10 s</option>
         </select>
       </label>
-      <button id="btnPanels" type="button" title="Hide layout settings and image tray to edit with more room (F)">⛶ Focus</button>
-      <button id="btnScreen" type="button" title="Capture any window or screen">🖥 Screen / window</button>
-      <button id="btnRecord" type="button" title="Record a window or screen to MP4 (stop here, from the toolbar button, or with Chrome's Stop sharing)">⏺ Record</button>
-      <button id="btnAdd" type="button">+ Add images</button>
-      <button id="btnNew" type="button" class="btn-danger" data-need="items" title="Remove all images (undoable)">New</button>
-      <button id="btnUndo" type="button" title="Undo (Ctrl/⌘+Z)">↶</button>
-      <button id="btnRedo" type="button" title="Redo (Ctrl/⌘+Shift+Z)">↷</button>
-      <button id="btnCopy" type="button" data-need="items" title="Ctrl/⌘+C">Copy</button>
-      <button id="btnDownload" type="button" class="btn-primary" data-need="items" title="Ctrl/⌘+S">Download</button>
+      <button id="btnPanels" type="button" data-media="image" title="Hide layout settings and image tray to edit with more room (F)">⛶ Focus</button>
+      <button id="btnScreen" type="button" data-media="image" title="Capture any window or screen">🖥 Window</button>
+      <button id="btnRecord" type="button" class="btn-primary" data-media="video" title="Record a window or screen to MP4 (stop here, from the toolbar button, or with Chrome's Stop sharing)">⏺ Record</button>
+      <button id="btnAdd" type="button" data-media="image" title="Add image files (or paste / drop them)">+ Add</button>
+      <button id="btnNew" type="button" data-media="image" class="btn-danger" data-need="items" title="Remove all images (undoable)">New</button>
+      <button id="btnUndo" type="button" data-media="image" title="Undo (Ctrl/⌘+Z)">↶</button>
+      <button id="btnRedo" type="button" data-media="image" title="Redo (Ctrl/⌘+Shift+Z)">↷</button>
+      <button id="btnCopy" type="button" data-media="image" data-need="items" title="Ctrl/⌘+C">Copy</button>
+      <button id="btnDownload" type="button" data-media="image" class="btn-primary" data-need="items" title="Ctrl/⌘+S">Download</button>
     </div>
   </header>
 
   <!-- Controls use data-bind (input ↔ setting), data-set (button sets key=value), data-show (visibility rule) -->
   <div class="app-shell">
     <aside class="sidebar">
-      <section class="panel-card">
+      <section class="panel-card" data-media="image">
         <div class="panel-title">1. Layout</div>
         <div class="mode-grid">
           <button type="button" data-set="mode=auto">✨ Auto</button>
@@ -83,7 +87,7 @@
         </div>
       </section>
 
-      <section class="panel-card">
+      <section class="panel-card" data-media="image">
         <div class="panel-title">2. Export format</div>
         <div class="control-row">
           <label for="format">File format</label>
@@ -127,7 +131,7 @@
         <p class="hint" data-show="noAlpha">JPEG has no transparency: background becomes white.</p>
       </section>
 
-      <section class="panel-card">
+      <section class="panel-card" data-media="image">
         <div class="panel-title">3. Output size</div>
         <div class="control-row">
           <label for="resizeMode">Limit</label>
@@ -164,7 +168,7 @@
         </div>
       </section>
 
-      <section class="panel-card">
+      <section class="panel-card" data-media="image">
         <div class="panel-title">4. Spacing &amp; background</div>
         <div class="control-row">
           <label for="gap">Gap (px)</label>
@@ -192,8 +196,8 @@
         </div>
       </section>
 
-      <section class="panel-card">
-        <div class="panel-title">5. Video recording</div>
+      <section class="panel-card" data-media="video">
+        <div class="panel-title">Recording</div>
         <div class="control-row">
           <label for="videoQuality" title="Resolution cap, frame rate and bitrate while recording">Quality</label>
           <select id="videoQuality" data-bind="videoQuality"></select>
@@ -208,7 +212,7 @@
     <main class="workspace">
       <input type="file" id="fileInput" accept="image/*" multiple class="hidden" />
 
-      <div class="toolbar">
+      <div class="toolbar" data-media="image">
         <div class="tool-group">
           <button type="button" class="tool-btn" data-tool="select" title="Select / move; click a selected text to edit (V)" aria-label="Select"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 11V6a2 2 0 0 0-4 0v5"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/></svg></button>
           <button type="button" class="tool-btn" data-tool="crop" title="Crop the image under the drag (C)" aria-label="Crop"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/></svg></button>
@@ -245,10 +249,12 @@
         </div>
       </div>
 
-      <div class="thumbs-strip" id="thumbsBar" data-show="items"></div>
+      <div class="thumbs-strip" data-media="image" id="thumbsBar" data-show="items"></div>
 
       <div class="preview-card">
-        <div class="clip-panel hidden" id="clipPanel">
+        <div class="clip-panel" data-media="video" id="clipPanel">
+          <div class="empty-placeholder"><p><strong>⏺ Record</strong> a window or screen (also from the toolbar button).<br />
+            Stop here, from the toolbar button, or with Chrome's <em>Stop sharing</em>; then trim and save as MP4.</p></div>
           <video id="clipVideo" controls></video>
           <div class="clip-bar">
             <button type="button" id="btnClipStart" title="Trim: start at the current frame">⇤ Start here</button>
@@ -259,7 +265,7 @@
             <button type="button" id="btnClipSave" class="btn-primary" title="Download (a trimmed clip is re-encoded in real time first)">Save MP4</button>
           </div>
         </div>
-        <div class="canvas-stage" id="stage">
+        <div class="canvas-stage" data-media="image" id="stage">
           <div class="empty-placeholder" id="emptyState" data-show="empty">
             <p><strong>Capture</strong> with the toolbar button (<kbd>⌥⇧V</kbd> visible, <kbd>⌥⇧R</kbd> region) or 🖥 above,<br />
               <strong>paste</strong> (<kbd>⌘V</kbd>), <strong>drop</strong> files anywhere, or click here to browse.</p>

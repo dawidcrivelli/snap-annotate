@@ -28,6 +28,7 @@ const GRAB_TIMEOUT_MS = 1500;
 const MAX_SCREEN_PX = 8192;   // desktop capture otherwise defaults below native resolution
 const SCREENSHOT_CAP = { height: MAX_SCREEN_PX, fps: 30 };
 const SOUND = { OFF: 'off', ON: 'on' };
+const MEDIA = { IMAGE: 'image', VIDEO: 'video' };   // editor mode: each shows only its own controls
 const ARROW_HEAD_ANGLE = 0.45;   // radians off the shaft
 const ARROW_HEAD_RATIO = 4;      // head length / stroke width
 const LINE_HEIGHT = 1.25;
@@ -70,12 +71,13 @@ const DEFAULTS = {
   resizeMode: 'maxLong', maxPx: 2500, scale: 100,
   gap: 0, pad: 0, bg: '#ffffff',
   tool: TOOL.ARROW, sizes: { ...SIZES.M }, ink: '#ef4444', textInk: AUTO, marker: '#fde047', textBg: '#ef4444',
-  zoom: 'fit', delay: 0, panels: PANELS.SHOWN, autoCopy: true, videoQuality: 'med', mic: false,
+  zoom: 'fit', delay: 0, panels: PANELS.SHOWN, autoCopy: true, videoQuality: 'med', mic: false, media: MEDIA.IMAGE,
 };
 
 const loadSettings = () => { try { return JSON.parse(localStorage.getItem(STORE_KEY)) ?? {}; } catch { return {}; } };
 const S = { ...DEFAULTS, ...loadSettings() };
 if (!FORMATS[S.format]) S.format = DEFAULTS.format;
+if (!Object.values(MEDIA).includes(S.media)) S.media = DEFAULTS.media;
 S.sizes = { ...DEFAULTS.sizes, ...S.sizes };
 delete S.size;   // pre-slider S/M/L setting
 
@@ -529,7 +531,8 @@ function syncUI() {
   $('btnDelete').disabled = !selected;   // always present: a toggling button would reflow the toolbar and move the canvas
   if (S[colorKey()] !== AUTO) $('inkPicker').value = S[colorKey()];
   document.body.classList.toggle('focus', S.panels === PANELS.HIDDEN);
-  $('btnPanels').textContent = S.panels === PANELS.HIDDEN ? '☰ Show panels' : '⛶ Focus';
+  document.body.dataset.media = S.media;
+  $('btnPanels').textContent = S.panels === PANELS.HIDDEN ? '☰ Panels' : '⛶ Focus';
   if (S.textBg !== NO_BG) $('bgPicker').value = S.textBg;
   $('btnUndo').disabled = !undoStack.length;
   $('btnRedo').disabled = !redoStack.length;
@@ -821,6 +824,8 @@ async function addImages(entries) {   // [{ blob, name, crop? }]
   if (ok.length) {
     pushUndo();
     items.push(...ok);
+    S.media = MEDIA.IMAGE;
+    save();
     refresh();
   }
   toast(`Added ${ok.length} image${ok.length === 1 ? '' : 's'}${failed ? ` (${failed} could not be read)` : ''}`);
@@ -1194,7 +1199,7 @@ window.addEventListener('paste', e => {
 });
 
 window.addEventListener('keydown', e => {
-  if (e.target.closest?.('input, textarea, select')) return;
+  if (e.target.closest?.('input, textarea, select') || S.media === MEDIA.VIDEO) return;
   const mod = e.metaKey || e.ctrlKey, k = e.key.toLowerCase();
   if (mod && k === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
   else if (mod && k === 'y') { e.preventDefault(); redo(); }
